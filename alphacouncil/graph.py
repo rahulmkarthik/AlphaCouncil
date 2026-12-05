@@ -21,7 +21,7 @@ def _wrap_budget(llm: Optional[Any], budget: Optional[LLMCallBudget]) -> Optiona
     if llm is None or budget is None:
         return llm
     if isinstance(llm, BudgetedLLM):
-        return llm
+        return llm if llm._budget is budget else BudgetedLLM(llm._inner, budget)
     return BudgetedLLM(llm, budget)
 
 

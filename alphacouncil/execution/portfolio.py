@@ -154,13 +154,13 @@ class PortfolioService:
         symbol = ticker.upper()
         verb = action.upper()
 
-        if qty <= 0 or math.isnan(price) or price <= 0:
+        if qty <= 0 or not math.isfinite(price) or price <= 0:
             return TradeExecutionResult(
                 status="REJECTED",
                 ticker=symbol,
                 action=verb,
                 quantity=0,
-                price=0.0 if math.isnan(price) else price,
+                price=0.0 if not math.isfinite(price) else price,
                 cash_after=self.state.cash_balance,
                 message="❌ REJECTED: Quantity and price must be positive.",
             )

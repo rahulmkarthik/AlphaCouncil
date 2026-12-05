@@ -224,8 +224,12 @@ if submitted:
         signal_block = cache_data.get("signal", {}) or {}
         context_data = cache_data.get("context", {}) or {}
         
-        # Get real confidence (strength) - fallback to 0.5 to trigger soft stop if no data
-        real_confidence = signal_block.get("strength", 0.5)
+        # Get real confidence (strength) clamped to [0.0, 1.0]
+        raw_strength = signal_block.get("strength", 0.5)
+        try:
+            real_confidence = max(0.0, min(1.0, float(raw_strength)))
+        except (TypeError, ValueError):
+            real_confidence = 0.5
         real_regime = context_data.get("regime", "Unknown")
         real_signal = signal_block.get("position", "NEUTRAL")
         
@@ -300,8 +304,8 @@ with c2:
         
         st.caption("Compliance Review")
         
-        if assessment.verdict == "APPROVED":
-            st.success(_escape_currency(f"✅ **APPROVED**: {assessment.reason}"))
+        if assessment.verdict in ("APPROVED", "MODIFIED"):
+            st.success(_escape_currency(f"✅ **{assessment.verdict}**: {assessment.reason}"))
             
             # Fetch Live Price for display
             from alphacouncil.tools.execution_tools import get_current_price
@@ -322,11 +326,22 @@ with c2:
             st.write("") # Spacer
             
             col_confirm, col_cancel = st.columns(2)
-            if col_confirm.button("🚀 EXECUTE", type="primary"): # Replaced use_container_width which isn't valid for button in some versions, keeping simple
-                msg = portfolio.execute_trade(trade["ticker"], trade["action"], qty_to_execute, exec_price)
-                st.toast(msg, icon="✅")
-                st.session_state["pending_trade"] = None
-                st.rerun()
+            if col_confirm.button("🚀 EXECUTE", type="primary"):
+                fill = council.execute_trade(
+                    TradeRequest(
+                        ticker=trade["ticker"],
+                        action=trade["action"],
+                        quantity=qty_to_execute,
+                        manual_override=True,
+                    ),
+                    price=exec_price if exec_price > 0 else None,
+                )
+                if fill.status == "FILLED":
+                    st.toast(fill.message, icon="✅")
+                    st.session_state["pending_trade"] = None
+                    st.rerun()
+                else:
+                    st.error(_escape_currency(fill.message))
                 
             if col_cancel.button("CANCEL"):
                 st.session_state["pending_trade"] = None
@@ -348,10 +363,21 @@ with c2:
                     price_str = get_current_price.invoke(trade["ticker"])
                     exec_price = float(price_str) if "Unavailable" not in price_str else 0.0
                     qty_to_execute = approved_qty or trade["requested_qty"]
-                    msg = portfolio.execute_trade(trade["ticker"], trade["action"], qty_to_execute, exec_price)
-                    st.toast(f"Override Successful: {msg}", icon="⚠️")
-                    st.session_state["pending_trade"] = None
-                    st.rerun()
+                    fill = council.execute_trade(
+                        TradeRequest(
+                            ticker=trade["ticker"],
+                            action=trade["action"],
+                            quantity=qty_to_execute,
+                            manual_override=True,
+                        ),
+                        price=exec_price if exec_price > 0 else None,
+                    )
+                    if fill.status == "FILLED":
+                        st.toast(f"Override Successful: {fill.message}", icon="⚠️")
+                        st.session_state["pending_trade"] = None
+                        st.rerun()
+                    else:
+                        st.error(_escape_currency(fill.message))
             else:
                 # Generic Rejection
                 st.error(_escape_currency(f"❌ **BLOCKED**: {reason}"))

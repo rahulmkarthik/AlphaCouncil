@@ -35,15 +35,15 @@ Output strictly valid JSON matching the RiskAssessment schema.
 def _resolve_live_price(
     ticker: str,
     price_lookup: Optional[PriceLookup] = None,
-    fallback: float = 100.0,
-) -> float:
-    """Fetch the latest price, falling back to a neutral placeholder on failures."""
+    fallback: Optional[float] = None,
+) -> Optional[float]:
+    """Fetch the latest finite positive price, or return fallback if unavailable."""
     lookup = price_lookup or LiveMarketFeed.get_instance().get_price
     try:
         raw = lookup(ticker)
         if raw is not None:
             price = float(raw)
-            if not math.isnan(price) and price > 0:
+            if math.isfinite(price) and price > 0:
                 return price
     except (ValueError, TypeError, Exception) as exc:
         logger.debug("Price lookup fallback for %s: %s", ticker, exc)
@@ -80,8 +80,15 @@ def _parse_action_and_qty(
         action_match = re.search(r"requests to (\w+)", last_msg, re.IGNORECASE)
         if action_match:
             action = action_match.group(1).upper()
-    elif tech_signal and tech_signal.signal in ("SELL", "STRONG_SELL"):
+    elif tech_signal is None:
+        action = "WAIT"
+    elif tech_signal.signal in ("SELL", "STRONG_SELL"):
         action = "SELL"
+    elif tech_signal.signal in ("BUY", "STRONG_BUY"):
+        action = "BUY"
+    else:
+        # WAIT or HEDGE signals must NOT silently default to BUY.
+        action = tech_signal.signal
 
     if is_manual and messages:
         last_msg = getattr(messages[-1], "content", "") or ""
@@ -112,10 +119,32 @@ def risk_manager_agent(
 
     portfolio = portfolio_service if portfolio_service is not None else PortfolioService()
     state_data = portfolio.get_state()
-    live_price = _resolve_live_price(ticker, price_lookup=price_lookup)
+    live_price = _resolve_live_price(ticker, price_lookup=price_lookup, fallback=None)
+    if live_price is None:
+        return {
+            "risk_assessment": RiskAssessment(
+                verdict="REJECTED",
+                reason=f"HARD STOP: Live price unavailable for {ticker}.",
+                approved_quantity=0,
+                max_exposure_allowed=0.0,
+                risk_score=10,
+            )
+        }
+
     action, target_qty, is_manual = _parse_action_and_qty(
         state, tech_signal, fund_signal, live_price
     )
+
+    if action in ("WAIT", "HEDGE"):
+        return {
+            "risk_assessment": RiskAssessment(
+                verdict="REJECTED",
+                reason=f"NO TRADE: Technician signal is {action}; no directional order generated.",
+                approved_quantity=0,
+                max_exposure_allowed=0.0,
+                risk_score=1,
+            )
+        }
 
     if action not in ("BUY", "SELL"):
         return {
@@ -172,7 +201,11 @@ def risk_manager_agent(
     # 0. HARD STOP: Daily Drawdown Check
     daily_pnl = _calculate_daily_pnl(state_data)
     total_equity = state_data.cash_balance + sum(
-        pos.quantity * _resolve_live_price(t, price_lookup=price_lookup, fallback=pos.avg_price)
+        pos.quantity
+        * (
+            _resolve_live_price(t, price_lookup=price_lookup, fallback=pos.avg_price)
+            or pos.avg_price
+        )
         for t, pos in state_data.holdings.items()
     )
     if total_equity > 0 and daily_pnl / total_equity < -DEFAULT_LIMITS.MAX_DAILY_DRAWDOWN:

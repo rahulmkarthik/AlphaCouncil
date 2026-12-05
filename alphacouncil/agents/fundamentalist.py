@@ -150,9 +150,9 @@ def create_expanded_news_stories(
 
     normalized_items = [
         {
-            "content": item.get("content", item.get("snippet", "")),
-            "url": item.get("url", "https://markets.example.com"),
-            "source": extract_source(item.get("url", "https://markets.example.com")),
+            "content": str(item.get("content") or item.get("snippet") or ""),
+            "url": str(item.get("url") or "https://markets.example.com"),
+            "source": extract_source(str(item.get("url") or "https://markets.example.com")),
         }
         for item in capped
     ]
@@ -266,7 +266,8 @@ def fundamentalist_agent(
             relevance_to_ticker=relevance_msg,
             expanded_news=expanded_news,
         )
-        cache.set(cache_key, intel)
+        if expanded_news:
+            cache.set(cache_key, intel)
         return {"fundamental_signal": intel}
 
     model = (

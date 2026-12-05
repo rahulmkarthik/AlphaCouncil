@@ -59,8 +59,11 @@ def _portfolio_exposure_snapshot(state: Any, price_lookup: PriceLookup):
     existing_values: Dict[str, float] = {}
 
     for symbol, pos in state.holdings.items():
-        raw_price = price_lookup(symbol)
-        if raw_price is not None and not math.isnan(float(raw_price)) and float(raw_price) > 0:
+        try:
+            raw_price = price_lookup(symbol)
+        except Exception:
+            raw_price = None
+        if raw_price is not None and math.isfinite(float(raw_price)) and float(raw_price) > 0:
             live_price = float(raw_price)
         else:
             live_price = pos.avg_price
@@ -103,7 +106,7 @@ def compute_position_headroom(
     cash_balance = state.cash_balance
     cash_available = max(cash_balance - cfg.MIN_CASH_BUFFER, 0.0)
 
-    if price <= 0 or math.isnan(price):
+    if not math.isfinite(price) or price <= 0:
         cash_max_qty = 0
         sector_max_qty = 0
         single_max_qty = 0

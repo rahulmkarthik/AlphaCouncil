@@ -1,11 +1,10 @@
+import html
 import streamlit as st
 import pandas as pd
 import matplotlib.pyplot as plt
-import seaborn as sns
 
 # --- Internal Imports ---
 from alphacouncil.tools.vol_tools import VolSenseService
-from volsense_inference.sector_mapping import get_color
 from volsense_inference.sector_mapping import get_sector_map
 from app.ui_bootstrap import bootstrap_page, get_council_service
 
@@ -61,8 +60,14 @@ def render_chart_from_json(ticker, plot_data):
         st.warning("No historical data available for plotting.")
         return
 
-    history = plot_data["history"]
+    history = plot_data.get("history") or []
+    if not history:
+        st.warning("No historical data available for plotting.")
+        return
     df = pd.DataFrame(history)
+    if "date" not in df.columns or "realized_vol" not in df.columns:
+        st.warning("Historical volatility data is incomplete.")
+        return
     df["date"] = pd.to_datetime(df["date"])
     
     forecasts = plot_data.get("forecasts", {})
@@ -90,6 +95,7 @@ def render_chart_from_json(ticker, plot_data):
     
     plt.legend(facecolor="#2d2f3a", labelcolor="white", framealpha=1)
     st.pyplot(fig, width='stretch')
+    plt.close(fig)
 
 
 def render_volsense_stats(ticker, raw_data):
@@ -130,7 +136,7 @@ def render_volsense_stats(ticker, raw_data):
 # 3. SIDEBAR CONTROLS
 with st.sidebar:
     st.header("🔬 Scope Controls")
-    ticker_input = st.text_input("Target Ticker", value="NVDA").upper()
+    ticker_input = st.text_input("Target Ticker", value="NVDA").strip().upper()
     
     if st.button("📡 Analyze Ticker", type="primary"):
         if ticker_input not in VALID_UNIVERSE:
@@ -180,20 +186,21 @@ if "scope_result" in st.session_state:
     with col1:
         if tech:
             sig_cls = f"sig-{tech.signal}"
-            # Join drivers list into string
-            drivers_str = ', '.join(tech.key_drivers)
+            drivers_str = html.escape(", ".join(tech.key_drivers))
+            safe_reasoning = html.escape(tech.reasoning)
+            safe_regime = html.escape(tech.regime)
             st.markdown(f"""
             <div class='agent-card {sig_cls}'>
                 <div class='agent-header'>
                     <span>📐 The Technician</span>
-                    <span style='margin-left:auto'>{tech.signal}</span>
+                    <span style='margin-left:auto'>{html.escape(tech.signal)}</span>
                 </div>
                 <div class='metric-row'>
                     <span class='metric-box'>Conf: {tech.confidence:.0%}</span>
-                    <span class='metric-box'>Regime: {tech.regime}</span>
+                    <span class='metric-box'>Regime: {safe_regime}</span>
                 </div>
                 <hr style='border-color: #444; margin: 15px 0;'>
-                <p><i>"{tech.reasoning}"</i></p>
+                <p><i>"{safe_reasoning}"</i></p>
                 <p style='font-size: 0.85rem; color: #aaa; margin-top: 10px;'>
                     <b>Drivers:</b> {drivers_str}
                 </p>
@@ -206,20 +213,21 @@ if "scope_result" in st.session_state:
     with col2:
         if fund:
             risk_cls = f"risk-{fund.risk_level}"
-            # Join events list into string
-            events_str = ', '.join(fund.major_events[:3])
+            events_str = html.escape(", ".join(fund.major_events[:3]))
+            safe_relevance = html.escape(fund.relevance_to_ticker)
+            safe_sector = html.escape(fund.sector)
             st.markdown(f"""
             <div class='agent-card'>
                 <div class='agent-header'>
                     <span>📰 The Fundamentalist</span>
-                    <span style='margin-left:auto' class='{risk_cls}'>Risk: {fund.risk_level}</span>
+                    <span style='margin-left:auto' class='{risk_cls}'>Risk: {html.escape(fund.risk_level)}</span>
                 </div>
                 <div class='metric-row'>
-                    <span class='metric-box'>Sector: {fund.sector}</span>
+                    <span class='metric-box'>Sector: {safe_sector}</span>
                     <span class='metric-box'>Sent: {fund.sentiment_score:.2f}</span>
                 </div>
                 <hr style='border-color: #444; margin: 15px 0;'>
-                <p><i>"{fund.relevance_to_ticker}"</i></p>
+                <p><i>"{safe_relevance}"</i></p>
                 <p style='font-size: 0.85rem; color: #aaa; margin-top: 10px;'>
                     <b>Events:</b> {events_str}
                 </p>

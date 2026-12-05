@@ -220,7 +220,7 @@ class TestRiskManagerAgent:
     ) -> None:
         weak_tech = TechnicalSignal(
             ticker="NVDA",
-            signal="WAIT",
+            signal="BUY",
             confidence=0.45,
             regime="Normal",
             key_drivers=["Low edge"],
@@ -339,3 +339,61 @@ class TestRiskManagerAgent:
         )
         assert ok["risk_assessment"].verdict == "APPROVED"
         assert ok["risk_assessment"].approved_quantity == 20
+
+    @pytest.mark.parametrize("non_trade_signal", ["WAIT", "HEDGE"])
+    def test_wait_and_hedge_signals_never_default_to_buy(
+        self,
+        non_trade_signal: str,
+        isolated_portfolio: PortfolioService,
+        mock_price_lookup: Callable[[str], Optional[float]],
+        mock_llm_factory: Callable[[Any], Any],
+        sample_sector_intel: SectorIntel,
+        sample_risk_assessment: RiskAssessment,
+    ) -> None:
+        tech = TechnicalSignal(
+            ticker="NVDA",
+            signal=non_trade_signal,  # type: ignore[arg-type]
+            confidence=0.90,
+            regime="Calm",
+            key_drivers=["Neutral vol"],
+            reasoning="No directional edge.",
+        )
+        llm = mock_llm_factory(sample_risk_assessment)
+        result = risk_manager_agent(
+            {
+                "ticker": "NVDA",
+                "technical_signal": tech,
+                "fundamental_signal": sample_sector_intel,
+            },
+            llm=llm,
+            portfolio_service=isolated_portfolio,
+            price_lookup=mock_price_lookup,
+        )
+        assert result["risk_assessment"].verdict == "REJECTED"
+        assert result["risk_assessment"].approved_quantity == 0
+        assert "NO TRADE" in result["risk_assessment"].reason
+        assert len(llm.calls) == 0
+
+    def test_missing_live_price_rejects_instead_of_fabricating_100(
+        self,
+        isolated_portfolio: PortfolioService,
+        mock_llm_factory: Callable[[Any], Any],
+        sample_technical_signal: TechnicalSignal,
+        sample_sector_intel: SectorIntel,
+        sample_risk_assessment: RiskAssessment,
+    ) -> None:
+        llm = mock_llm_factory(sample_risk_assessment)
+        result = risk_manager_agent(
+            {
+                "ticker": "NVDA",
+                "technical_signal": sample_technical_signal,
+                "fundamental_signal": sample_sector_intel,
+            },
+            llm=llm,
+            portfolio_service=isolated_portfolio,
+            price_lookup=lambda ticker: None,
+        )
+        assert result["risk_assessment"].verdict == "REJECTED"
+        assert result["risk_assessment"].approved_quantity == 0
+        assert "Live price unavailable" in result["risk_assessment"].reason
+        assert len(llm.calls) == 0
