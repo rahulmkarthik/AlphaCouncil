@@ -1,16 +1,17 @@
-"""Paper portfolio persistence service with atomic JSON writes and risk limit enforcement."""
+"""Paper portfolio persistence service with atomic JSON writes and typed trade results."""
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from alphacouncil.config import get_settings
 from alphacouncil.execution.limits import PriceLookup, compute_position_headroom
@@ -41,6 +42,20 @@ class PortfolioState(BaseModel):
     holdings: Dict[str, Position]
     trade_history: List[TradeRecord]
     last_updated: str
+
+
+class TradeExecutionResult(BaseModel):
+    """Structured result returned by PortfolioService.execute_trade_typed()."""
+
+    status: Literal["FILLED", "REJECTED", "INVALID"]
+    ticker: str
+    action: str
+    quantity: int = Field(ge=0)
+    price: float
+    total_value: float = Field(default=0.0, ge=0.0)
+    realized_pnl: Optional[float] = None
+    cash_after: float
+    message: str
 
 
 class PortfolioService:
@@ -113,82 +128,132 @@ class PortfolioService:
     def get_holding(self, ticker: str) -> Optional[Position]:
         return self.state.holdings.get(ticker.upper())
 
-    def execute_trade(self, ticker: str, action: str, qty: int, price: float) -> str:
-        """Execute a BUY or SELL trade if valid, updating cash, holdings, and history."""
-        ticker = ticker.upper()
-        action = action.upper()
-        if qty <= 0 or price <= 0:
-            return "❌ REJECTED: Quantity and price must be positive."
+    def execute_trade_typed(
+        self,
+        ticker: str,
+        action: str,
+        qty: int,
+        price: float,
+    ) -> TradeExecutionResult:
+        """Execute a BUY or SELL trade and return a typed TradeExecutionResult."""
+        symbol = ticker.upper()
+        verb = action.upper()
+
+        if qty <= 0 or math.isnan(price) or price <= 0:
+            return TradeExecutionResult(
+                status="REJECTED",
+                ticker=symbol,
+                action=verb,
+                quantity=0,
+                price=0.0 if math.isnan(price) else price,
+                cash_after=self.state.cash_balance,
+                message="❌ REJECTED: Quantity and price must be positive.",
+            )
+
         total_cost = qty * price
 
-        if action == "BUY":
+        if verb == "BUY":
             if self.state.cash_balance < total_cost:
-                return (
-                    f"❌ REJECTED: Insufficient Cash "
-                    f"(${self.state.cash_balance:.2f} < ${total_cost:.2f})"
+                return TradeExecutionResult(
+                    status="REJECTED",
+                    ticker=symbol,
+                    action=verb,
+                    quantity=0,
+                    price=price,
+                    cash_after=self.state.cash_balance,
+                    message=(
+                        f"❌ REJECTED: Insufficient Cash "
+                        f"(${self.state.cash_balance:.2f} < ${total_cost:.2f})"
+                    ),
                 )
 
             limits = compute_position_headroom(
-                ticker, price, state=self.state, price_lookup=self._price_lookup
+                symbol, price, state=self.state, price_lookup=self._price_lookup
             )
-            total_equity = limits["total_equity"]
+            total_equity = limits.total_equity
             breaches = []
 
-            if limits["cash_max_qty"] <= 0 or qty > limits["cash_max_qty"]:
+            if limits.cash_max_qty <= 0 or qty > limits.cash_max_qty:
                 breaches.append(
                     f"cash buffer ${DEFAULT_LIMITS.MIN_CASH_BUFFER:,.0f} "
-                    f"(deployable ${limits['cash_available_for_trade']:,.2f})"
+                    f"(deployable ${limits.cash_available_for_trade:,.2f})"
                 )
 
             if total_equity > 0:
                 projected_sector_pct = (
-                    limits["current_sector_value"] + qty * price
+                    limits.current_sector_value + qty * price
                 ) / total_equity
-                if limits["sector_max_qty"] <= 0 or qty > limits["sector_max_qty"]:
+                if limits.sector_max_qty <= 0 or qty > limits.sector_max_qty:
                     breaches.append(
-                        f"{limits['sector']} sector {projected_sector_pct:.1%} "
-                        f"(limit {limits['sector_limit_pct']:.0%})"
+                        f"{limits.sector} sector {projected_sector_pct:.1%} "
+                        f"(limit {limits.sector_limit_pct:.0%})"
                     )
 
                 projected_position_pct = (
-                    limits["existing_position_value"] + qty * price
+                    limits.existing_position_value + qty * price
                 ) / total_equity
                 if (
-                    limits["single_position_max_qty"] <= 0
-                    or qty > limits["single_position_max_qty"]
+                    limits.single_position_max_qty <= 0
+                    or qty > limits.single_position_max_qty
                 ):
                     breaches.append(
-                        f"{ticker} weight {projected_position_pct:.1%} "
+                        f"{symbol} weight {projected_position_pct:.1%} "
                         f"(limit {DEFAULT_LIMITS.MAX_SINGLE_POSITION:.0%})"
                     )
 
             if breaches:
-                allowed = limits["max_qty"]
-                headroom_note = f" max {allowed} shares" if allowed >= 0 else " no capacity"
+                headroom_note = f" max {limits.max_qty} shares"
                 detail = "; ".join(breaches)
-                return f"❌ REJECTED: Risk limits exceeded — {detail}. Allowed{headroom_note}."
+                return TradeExecutionResult(
+                    status="REJECTED",
+                    ticker=symbol,
+                    action=verb,
+                    quantity=0,
+                    price=price,
+                    cash_after=self.state.cash_balance,
+                    message=(
+                        f"❌ REJECTED: Risk limits exceeded — {detail}. Allowed{headroom_note}."
+                    ),
+                )
 
             self.state.cash_balance -= total_cost
-            if ticker in self.state.holdings:
-                pos = self.state.holdings[ticker]
+            if symbol in self.state.holdings:
+                pos = self.state.holdings[symbol]
                 new_total_qty = pos.quantity + qty
                 pos.avg_price = ((pos.quantity * pos.avg_price) + total_cost) / new_total_qty
                 pos.quantity = new_total_qty
             else:
-                self.state.holdings[ticker] = Position(
-                    ticker=ticker, quantity=qty, avg_price=price
+                self.state.holdings[symbol] = Position(
+                    ticker=symbol, quantity=qty, avg_price=price
                 )
 
-            self._log_trade(ticker, "BUY", qty, price, total_cost)
+            self._log_trade(symbol, "BUY", qty, price, total_cost)
             self.save()
-            return f"✅ FILLED: Bought {qty} {ticker} @ ${price:.2f}"
+            return TradeExecutionResult(
+                status="FILLED",
+                ticker=symbol,
+                action="BUY",
+                quantity=qty,
+                price=price,
+                total_value=total_cost,
+                cash_after=self.state.cash_balance,
+                message=f"✅ FILLED: Bought {qty} {symbol} @ ${price:.2f}",
+            )
 
-        if action == "SELL":
-            pos = self.state.holdings.get(ticker)
+        if verb == "SELL":
+            pos = self.state.holdings.get(symbol)
             if not pos or pos.quantity < qty:
-                return (
-                    f"❌ REJECTED: Insufficient Holdings "
-                    f"({pos.quantity if pos else 0} < {qty})"
+                return TradeExecutionResult(
+                    status="REJECTED",
+                    ticker=symbol,
+                    action="SELL",
+                    quantity=0,
+                    price=price,
+                    cash_after=self.state.cash_balance,
+                    message=(
+                        f"❌ REJECTED: Insufficient Holdings "
+                        f"({pos.quantity if pos else 0} < {qty})"
+                    ),
                 )
 
             self.state.cash_balance += total_cost
@@ -197,16 +262,38 @@ class PortfolioService:
 
             pos.quantity -= qty
             if pos.quantity == 0:
-                del self.state.holdings[ticker]
+                del self.state.holdings[symbol]
 
-            self._log_trade(ticker, "SELL", qty, price, total_cost, realized_pnl)
+            self._log_trade(symbol, "SELL", qty, price, total_cost, realized_pnl)
             self.save()
-            return (
-                f"✅ FILLED: Sold {qty} {ticker} @ ${price:.2f} "
-                f"(P&L: ${realized_pnl:+.2f})"
+            return TradeExecutionResult(
+                status="FILLED",
+                ticker=symbol,
+                action="SELL",
+                quantity=qty,
+                price=price,
+                total_value=total_cost,
+                realized_pnl=realized_pnl,
+                cash_after=self.state.cash_balance,
+                message=(
+                    f"✅ FILLED: Sold {qty} {symbol} @ ${price:.2f} "
+                    f"(P&L: ${realized_pnl:+.2f})"
+                ),
             )
 
-        return "❌ INVALID ACTION"
+        return TradeExecutionResult(
+            status="INVALID",
+            ticker=symbol,
+            action=verb,
+            quantity=0,
+            price=price,
+            cash_after=self.state.cash_balance,
+            message="❌ INVALID ACTION",
+        )
+
+    def execute_trade(self, ticker: str, action: str, qty: int, price: float) -> str:
+        """Backward-compatible string-returning wrapper around execute_trade_typed()."""
+        return self.execute_trade_typed(ticker, action, qty, price).message
 
     def _log_trade(
         self,

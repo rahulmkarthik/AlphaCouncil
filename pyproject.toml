@@ -57,8 +57,4 @@ select = ["E", "F", "I", "W"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Legacy imperative script (scheduled for rewrite in Milestone 4).
-addopts = [
-    "-q",
-    "--ignore=tests/test_execution.py",
-]
+addopts = ["-q"]
