@@ -1,124 +1,164 @@
-import os
+"""Live market price feed with configurable disk caching and atomic writes."""
+
+from __future__ import annotations
+
+import logging
 import math
-import yfinance as yf
-import pandas as pd
+import os
+import tempfile
 from datetime import datetime, timedelta
-from typing import Optional, Dict
+from pathlib import Path
+from typing import Dict, List, Optional, Union
+
+import pandas as pd
+import yfinance as yf
 from volsense_inference.sector_mapping import get_sector_map
-CACHE_FILE = "data/market_cache.csv"
+
+from alphacouncil.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+
 class LiveMarketFeed:
-    _instance = None
-    
-    def __init__(self):
-        self.universe = list(get_sector_map("v507").keys())
+    """Fetches and caches recent closing prices for the VolSense universe."""
+
+    _instance: Optional["LiveMarketFeed"] = None
+
+    def __init__(
+        self,
+        cache_path: Optional[Union[Path, str]] = None,
+        ttl_hours: Optional[int] = None,
+        universe: Optional[List[str]] = None,
+    ) -> None:
+        settings = get_settings()
+        self.cache_path = (
+            Path(cache_path) if cache_path is not None else settings.market_cache_path
+        )
+        self._ttl = timedelta(
+            hours=ttl_hours if ttl_hours is not None else settings.market_cache_ttl_hours
+        )
+        self.universe = (
+            list(universe)
+            if universe is not None
+            else list(get_sector_map(settings.volsense_universe_version).keys())
+        )
         self._price_cache: Dict[str, float] = {}
-        self._last_update = None
+        self._last_update: Optional[datetime] = None
         self._load_from_disk()
-        
+
     @classmethod
-    def get_instance(cls):
+    def get_instance(cls) -> "LiveMarketFeed":
         if cls._instance is None:
-            cls._instance = LiveMarketFeed()
+            cls._instance = cls()
         return cls._instance
-    def _load_from_disk(self):
-        """Loads cache from CSV if it exists and is recent (< 24 hours)."""
-        if os.path.exists(CACHE_FILE):
-            try:
-                mtime = os.path.getmtime(CACHE_FILE)
-                file_age = datetime.now() - datetime.fromtimestamp(mtime)
-                
-                if file_age < timedelta(hours=24):
-                    df = pd.read_csv(CACHE_FILE)
-                    
-                    if "ticker" in df.columns and "price" in df.columns:
-                        for _, row in df.iterrows():
-                            ticker = str(row["ticker"])
-                            price = row["price"]
-                            if pd.notna(price) and price > 0:
-                                self._price_cache[ticker] = float(price)
-                    
-                    self._last_update = datetime.fromtimestamp(mtime)
-                    print(f"📂 Loaded {len(self._price_cache)} prices from disk cache.")
-                else:
-                    print("⚠️ Market cache expired. Refresh required.")
-            except Exception as e:
-                print(f"⚠️ Failed to load market cache: {e}")
-    def refresh_snapshot(self):
-        """Downloads latest data and saves to disk."""
-        print(f"📡 Hydrating Market Data for {len(self.universe)} tickers...")
+
+    @classmethod
+    def reset_instance(cls) -> None:
+        cls._instance = None
+
+    def _load_from_disk(self) -> None:
+        """Load cached prices from CSV if present and fresher than TTL."""
+        if not self.cache_path.exists():
+            return
         try:
-            # Use period='5d' to get data even on weekends, auto_adjust=False for standard columns
-            df = yf.download(
-                self.universe, 
-                period="5d", 
-                auto_adjust=False,  # Explicit to avoid warning
-                threads=True, 
-                progress=False
+            mtime = self.cache_path.stat().st_mtime
+            file_age = datetime.now() - datetime.fromtimestamp(mtime)
+            if file_age >= self._ttl:
+                logger.info("Market cache at %s expired; refresh required.", self.cache_path)
+                return
+
+            df = pd.read_csv(self.cache_path)
+            if "ticker" in df.columns and "price" in df.columns:
+                for _, row in df.iterrows():
+                    ticker = str(row["ticker"]).upper()
+                    price = row["price"]
+                    if pd.notna(price) and float(price) > 0:
+                        self._price_cache[ticker] = float(price)
+
+            self._last_update = datetime.fromtimestamp(mtime)
+            logger.info(
+                "Loaded %d prices from disk cache %s.",
+                len(self._price_cache),
+                self.cache_path,
             )
-            
-            valid_count = 0
-            
-            # Multi-ticker download returns MultiIndex columns: ('Close', 'NVDA'), ('Close', 'AAPL'), etc.
-            if isinstance(df.columns, pd.MultiIndex):
-                # Get tickers from the column level
-                available_tickers = df.columns.get_level_values(1).unique().tolist()
-                
-                for ticker in self.universe:
-                    try:
-                        if ticker in available_tickers:
-                            # Access using tuple: ('Close', ticker) or ('Adj Close', ticker)
-                            if ('Close', ticker) in df.columns:
-                                series = df[('Close', ticker)].dropna()
-                            elif ('Adj Close', ticker) in df.columns:
-                                series = df[('Adj Close', ticker)].dropna()
-                            else:
-                                continue
-                                
-                            if not series.empty:
-                                price = float(series.iloc[-1])
-                                if not math.isnan(price) and price > 0:
-                                    self._price_cache[ticker] = price
-                                    valid_count += 1
-                    except (KeyError, IndexError) as e:
+        except Exception as exc:
+            logger.warning("Failed to load market cache %s: %s", self.cache_path, exc)
+
+    def _save_to_disk(self) -> None:
+        cache_data = [
+            {"ticker": t, "price": p}
+            for t, p in self._price_cache.items()
+            if p is not None and not math.isnan(p) and p > 0
+        ]
+        cache_df = pd.DataFrame(cache_data, columns=["ticker", "price"])
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=str(self.cache_path.parent), suffix=".tmp")
+        try:
+            os.close(fd)
+            cache_df.to_csv(tmp_name, index=False)
+            os.replace(tmp_name, self.cache_path)
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+
+    def refresh_snapshot(self) -> None:
+        """Download latest market prices via yfinance and persist atomically."""
+        logger.info("Hydrating market data for %d tickers...", len(self.universe))
+        df = yf.download(
+            self.universe,
+            period="5d",
+            auto_adjust=False,
+            threads=True,
+            progress=False,
+        )
+
+        valid_count = 0
+        if isinstance(df.columns, pd.MultiIndex):
+            available_tickers = df.columns.get_level_values(1).unique().tolist()
+            for ticker in self.universe:
+                try:
+                    if ticker not in available_tickers:
                         continue
-            else:
-                # Single ticker: columns are just Close, Open, etc.
-                if 'Close' in df.columns:
-                    series = df['Close'].dropna()
+                    if ("Close", ticker) in df.columns:
+                        series = df[("Close", ticker)].dropna()
+                    elif ("Adj Close", ticker) in df.columns:
+                        series = df[("Adj Close", ticker)].dropna()
+                    else:
+                        continue
                     if not series.empty:
                         price = float(series.iloc[-1])
                         if not math.isnan(price) and price > 0:
-                            self._price_cache[self.universe[0]] = price
-                            valid_count = 1
-            
-            # SAVE TO DISK
-            cache_data = [
-                {"ticker": t, "price": p} 
-                for t, p in self._price_cache.items() 
-                if p is not None and not math.isnan(p) and p > 0
-            ]
-            cache_df = pd.DataFrame(cache_data)
-            
-            os.makedirs("data", exist_ok=True)
-            cache_df.to_csv(CACHE_FILE, index=False)
-            
-            self._last_update = datetime.now()
-            print(f"✅ Market Data Hydrated & Saved. Cached {len(cache_data)} valid prices ({valid_count} new).")
-            
-        except Exception as e:
-            print(f"⚠️ Market Fetch Failed: {e}")
-            import traceback
-            traceback.print_exc()
+                            self._price_cache[ticker.upper()] = price
+                            valid_count += 1
+                except (KeyError, IndexError):
+                    continue
+        elif "Close" in df.columns and self.universe:
+            series = df["Close"].dropna()
+            if not series.empty:
+                price = float(series.iloc[-1])
+                if not math.isnan(price) and price > 0:
+                    self._price_cache[self.universe[0].upper()] = price
+                    valid_count = 1
+
+        self._save_to_disk()
+        self._last_update = datetime.now()
+        logger.info(
+            "Market data hydrated (%d cached, %d refreshed).",
+            len(self._price_cache),
+            valid_count,
+        )
+
     def get_price(self, ticker: str) -> Optional[float]:
-        ticker = ticker.upper()
+        symbol = ticker.upper()
         if not self._price_cache:
-            self.refresh_snapshot()
-        
-        price = self._price_cache.get(ticker)
-        
-        if price is None:
+            try:
+                self.refresh_snapshot()
+            except Exception as exc:
+                logger.warning("Market refresh failed for %s: %s", symbol, exc)
+                return None
+
+        price = self._price_cache.get(symbol)
+        if price is None or (isinstance(price, float) and (math.isnan(price) or price <= 0)):
             return None
-        if isinstance(price, float) and (math.isnan(price) or price <= 0):
-            return None
-            
         return price

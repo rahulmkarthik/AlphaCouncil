@@ -1,16 +1,22 @@
-from dataclasses import dataclass
+"""Portfolio risk limit configuration validated via Pydantic v2."""
 
-@dataclass
-class RiskLimits:
-    MAX_SECTOR_EXPOSURE: float = 0.30  # Max 30% in one sector (e.g., Tech)
-    MAX_SINGLE_POSITION: float = 0.10  # Max 10% in one ticker
-    MIN_CASH_BUFFER: float = 10000.0    # Always keep $10k cash
-    MAX_DAILY_DRAWDOWN: float = 0.02   # 2% portfolio stop-loss (future scope)
+from __future__ import annotations
 
-    # Allow specific exceptions (optional)
-    SECTOR_EXCEPTIONS = {
-        "Index/ETF": 0.50  # Allow 50% in SPY/QQQ
-    }
+from typing import Dict
 
-# Global Singleton for easier access by agents
+from pydantic import BaseModel, Field
+
+
+class RiskLimits(BaseModel):
+    """Hard portfolio risk constraints enforced across execution and risk agents."""
+
+    MAX_SECTOR_EXPOSURE: float = Field(default=0.30, gt=0.0, le=1.0)
+    MAX_SINGLE_POSITION: float = Field(default=0.10, gt=0.0, le=1.0)
+    MIN_CASH_BUFFER: float = Field(default=10000.0, ge=0.0)
+    MAX_DAILY_DRAWDOWN: float = Field(default=0.02, gt=0.0, le=1.0)
+    SECTOR_EXCEPTIONS: Dict[str, float] = Field(
+        default_factory=lambda: {"Index/ETF": 0.50}
+    )
+
+
 DEFAULT_LIMITS = RiskLimits()

@@ -3,39 +3,18 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from datetime import datetime
-from dotenv import load_dotenv
-import os
-
-if "GOOGLE_API_KEY" in st.secrets:
-    os.environ["GOOGLE_API_KEY"] = st.secrets["GOOGLE_API_KEY"]
-if "TAVILY_API_KEY" in st.secrets:
-    os.environ["TAVILY_API_KEY"] = st.secrets["TAVILY_API_KEY"]
-
-load_dotenv()  # Fallback for local development
 
 # Internal Imports
 from alphacouncil.tools.vol_tools import VolSenseService
 from alphacouncil.persistence import get_daily_cache
 from volsense_inference.sector_mapping import get_sector_map
+from app.ui_bootstrap import bootstrap_page
 
 # 1. PAGE CONFIG
-st.set_page_config(
+bootstrap_page(
     page_title="Technician's Console",
     page_icon="📐",
-    layout="wide"
-)
-
-# Custom CSS (Terminal Vibe - matching Risk Vault)
-st.markdown("""
-<style>
-    .metric-card {
-        background-color: #1a1c24;
-        border: 1px solid #333;
-        padding: 15px;
-        border-radius: 8px;
-        text-align: center;
-    }
-    .stDataFrame { border: 1px solid #333; border-radius: 5px; }
+    extra_css="""
     .filter-section {
         background-color: #1a1c24;
         padding: 15px;
@@ -43,8 +22,8 @@ st.markdown("""
         border: 1px solid #333;
         margin-bottom: 15px;
     }
-</style>
-""", unsafe_allow_html=True)
+    """,
+)
 
 # 2. INITIALIZE SERVICES
 vol_service = VolSenseService.get_instance()

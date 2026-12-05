@@ -1,22 +1,78 @@
-import streamlit as st
-import pandas as pd
+"""The War Room: live multi-agent debate chamber backed by CouncilService."""
 
-st.set_page_config(page_title="The War Room", page_icon="⚔️", layout="wide")
+from __future__ import annotations
+
+import streamlit as st
+
+from alphacouncil.schema import CouncilRunResult
+from alphacouncil.universe import V507_UNIVERSE
+from app.ui_bootstrap import bootstrap_page, get_council_service
+
+bootstrap_page(page_title="The War Room", page_icon="⚔️")
 
 st.title("⚔️ The War Room")
-st.caption("Multi-Agent Debate Chamber")
+st.caption("Multi-Agent Investment Committee Debate Chamber")
 
-# Layout mimicking a chat interface
+council = get_council_service()
+
+with st.sidebar:
+    st.header("⚔️ Debate Controls")
+    ticker = st.text_input("Ticker Symbol", value="NVDA").strip().upper()
+    expanded = st.checkbox("Expanded News Enrichment", value=False)
+    convene = st.button("🏛️ Convene Council", type="primary")
+
+if convene:
+    if ticker not in V507_UNIVERSE:
+        st.error(f"⛔ {ticker} is not in the active VolSense universe.")
+    else:
+        with st.spinner(f"Convening Investment Committee for {ticker}..."):
+            try:
+                result = council.analyze_ticker(ticker, expanded=expanded)
+                st.session_state["war_room_result"] = result
+            except Exception as exc:
+                st.error(f"Council run failed: {exc}")
+
 chat_col, context_col = st.columns([2, 1])
 
+active_result: CouncilRunResult | None = st.session_state.get("war_room_result")
+
 with chat_col:
-    st.info("This module will orchestrate a debate between the Technician and Fundamentalist.")
-    st.chat_message("user").write("Should we buy NVDA?")
-    st.chat_message("assistant", avatar="📐").write("Technicals are bullish. Volatility is compressing (Z=-1.2).")
-    st.chat_message("assistant", avatar="📰").write("I disagree. Regulatory headwinds in China are too high.")
-    st.chat_message("assistant", avatar="🏦").write("Risk Manager Interjecting: We are also at max sector capacity.")
+    if active_result is None:
+        st.info(
+            "Select a ticker in the sidebar and click **Convene Council** to run a live debate."
+        )
+    else:
+        st.chat_message("user").write(f"Committee review requested for **{active_result.ticker}**.")
+
+        tech = active_result.technical_signal
+        if tech is not None:
+            st.chat_message("assistant", avatar="📐").write(
+                f"**Technician ({tech.signal}, {tech.confidence:.0%} conf | {tech.regime}):** "
+                f"{tech.reasoning}"
+            )
+
+        fund = active_result.fundamental_signal
+        if fund is not None:
+            st.chat_message("assistant", avatar="📰").write(
+                f"**Fundamentalist ({fund.sector} | Risk: {fund.risk_level} | "
+                f"Sentiment: {fund.sentiment_score:+.2f}):** {fund.relevance_to_ticker}"
+            )
+
+        risk = active_result.risk_assessment
+        if risk is not None:
+            st.chat_message("assistant", avatar="🏦").write(
+                f"**Risk Manager ({risk.verdict} | Qty: {risk.approved_quantity} | "
+                f"Risk Score: {risk.risk_score}/10):** {risk.reason}"
+            )
 
 with context_col:
     st.subheader("Live Context")
-    st.markdown("**Subject:** NVDA")
-    st.markdown("**Consensus:** `DIVERGENT`")
+    if active_result is None:
+        st.markdown("**Subject:** `NONE`")
+        st.markdown("**Consensus:** `STANDBY`")
+    else:
+        risk = active_result.risk_assessment
+        verdict = risk.verdict if risk is not None else "PENDING"
+        st.markdown(f"**Subject:** `{active_result.ticker}`")
+        st.markdown(f"**Verdict:** `{verdict}`")
+        st.markdown(f"**LLM Calls Used:** `{active_result.llm_calls_used}`")

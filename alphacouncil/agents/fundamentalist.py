@@ -1,285 +1,290 @@
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_core.messages import SystemMessage, HumanMessage
-from langchain_community.tools.tavily_search import TavilySearchResults
-from urllib.parse import urlparse
+"""Fundamentalist agent: sector/ticker event risk and batched LLM news enrichment."""
+
+from __future__ import annotations
+
 import json
-import re
+import logging
+from functools import lru_cache
+from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlparse
 
-from alphacouncil.schema import SectorIntel, NewsStory
-from alphacouncil.utils.langchain_stub import tool
+from langchain_core.messages import HumanMessage, SystemMessage
+from volsense_inference.sector_mapping import get_sector_map
 
-# Import VolSense sector mapping
-try:
-    from volsense_inference.sector_mapping import get_sector_map
-    SECTOR_MAP = get_sector_map("v507")
-    print(f"[FUNDAMENTALIST v6] Loaded VolSense sector map with {len(SECTOR_MAP)} tickers")
-except ImportError as e:
-    print(f"[FUNDAMENTALIST v6] Could not import VolSense sector_mapping: {e}")
-    SECTOR_MAP = {}
+from alphacouncil.config import AppSettings, get_settings
+from alphacouncil.data.sentiment_cache import SentimentCache
+from alphacouncil.llm import LLMBudgetExceededError, LLMCallBudget, get_llm
+from alphacouncil.schema import NewsEnrichmentBatch, NewsStory, SectorIntel
+from alphacouncil.tools.search_tools import search_tavily
 
-print("[FUNDAMENTALIST v6] Module loaded successfully")
+logger = logging.getLogger(__name__)
 
-# Helper function to extract source from URL
-def extract_source(url: str) -> str:
-    """Extract a readable source name from a URL."""
-    try:
-        domain = urlparse(url).netloc
-        domain = domain.replace('www.', '')
-        source_map = {
-            'bloomberg.com': 'Bloomberg',
-            'reuters.com': 'Reuters',
-            'wsj.com': 'Wall Street Journal',
-            'cnbc.com': 'CNBC',
-            'ft.com': 'Financial Times',
-            'marketwatch.com': 'MarketWatch',
-            'forbes.com': 'Forbes',
-            'seekingalpha.com': 'Seeking Alpha',
-            'yahoo.com': 'Yahoo Finance',
-            'benzinga.com': 'Benzinga',
-            'investopedia.com': 'Investopedia',
-            'thestreet.com': 'TheStreet',
-            'barrons.com': 'Barron\'s',
-            'investors.com': 'Investor\'s Business Daily',
-            'fool.com': 'Motley Fool',
-        }
-        for key, value in source_map.items():
-            if key in domain:
-                return value
-        return domain.split('.')[0].capitalize()
-    except:
-        return "Market News"
+SearchFn = Callable[[str, int], List[Dict[str, Any]]]
 
-def extract_json_from_response(text: str) -> dict:
-    """Extract JSON from LLM response, handling markdown code blocks."""
-    # Try to find JSON in markdown code block
-    json_match = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', text, re.DOTALL)
-    if json_match:
-        return json.loads(json_match.group(1))
-    
-    # Try to find raw JSON object
-    json_match = re.search(r'\{[^{}]*"headline"[^{}]*\}', text, re.DOTALL)
-    if json_match:
-        return json.loads(json_match.group(0))
-    
-    # Last resort: try parsing the whole thing
-    return json.loads(text)
+_SOURCE_MAP = {
+    "bloomberg.com": "Bloomberg",
+    "reuters.com": "Reuters",
+    "wsj.com": "Wall Street Journal",
+    "cnbc.com": "CNBC",
+    "ft.com": "Financial Times",
+    "marketwatch.com": "MarketWatch",
+    "forbes.com": "Forbes",
+    "seekingalpha.com": "Seeking Alpha",
+    "yahoo.com": "Yahoo Finance",
+    "benzinga.com": "Benzinga",
+    "investopedia.com": "Investopedia",
+    "thestreet.com": "TheStreet",
+    "barrons.com": "Barron's",
+    "investors.com": "Investor's Business Daily",
+    "fool.com": "Motley Fool",
+}
 
-def search_news(query: str, limit: int = 10):
-    """Generic news search."""
-    tavily = TavilySearchResults(max_results=limit)
-    print(f"[FUNDAMENTALIST v6] Search query: {query}")
-    results = tavily.invoke({"query": query})
-    return results
-
-def search_sector_news(sector: str, limit: int = 10):
-    """Search for broad sector-wide news (for Sector Scan mode)."""
-    query = f"{sector} sector news latest market trends earnings regulations announcements"
-    return search_news(query, limit)
-
-def search_ticker_news(ticker: str, sector: str, limit: int = 10):
-    """Search for ticker-specific news (for Ticker Deep Dive mode)."""
-    query = f"{ticker} stock news latest announcements earnings acquisitions mergers {sector}"
-    return search_news(query, limit)
-
-# Initialize Gemini
-llm = ChatGoogleGenerativeAI(
-    model="gemini-2.0-flash-exp", 
-    temperature=0.2
-)
-
-fundamentalist_runnable = llm.with_structured_output(SectorIntel)
+_POSITIVE_KEYWORDS = ("acquisition", "growth", "beats", "surge", "rally", "gains", "expands")
+_NEGATIVE_KEYWORDS = ("layoffs", "decline", "loss", "lawsuit", "fall", "drops", "cuts")
 
 RESTRICTED_PROMPT = """You are 'The Fundamentalist'.
-You will receive sector news search results.
+You will receive sector or ticker news search results.
 
 Analyze them and return:
 - sector: The sector name
 - risk_level: HIGH, MEDIUM, or LOW
 - major_events: List of 3-5 brief one-sentence summaries of key events
 - sentiment_score: Overall sentiment from -1.0 (bearish) to 1.0 (bullish)
-- relevance_to_ticker: How these sector events affect the specific ticker
+- relevance_to_ticker: How these events affect the specific ticker
 - expanded_news: Leave as null
 
 Keep it concise."""
 
-def get_sector_for_ticker(ticker: str) -> str:
-    """Get sector for a ticker using VolSense mapping, with fallback."""
-    return SECTOR_MAP.get(ticker.upper(), 'Technology')
+BATCH_ENRICHMENT_PROMPT = """You are 'The Fundamentalist', a financial news analyst.
+You will receive a JSON list of raw search snippets with their source and URL.
+For EACH item, produce a NewsStory object with:
+- headline: Clear, concise financial headline
+- summary: 2-4 sentence summary explaining its market significance
+- source: Preserve the provided source string
+- url: Preserve the provided URL string
+- sentiment: "Positive", "Negative", or "Neutral"
+  * Positive: growth, expansion, earnings beats, gains, bullish outlook
+  * Negative: layoffs, losses, regulatory risk, lawsuits, declines, bearish outlook
+  * Neutral: purely factual with no directional implication
 
-def create_expanded_news_stories(search_results, sector: str, ticker: str, mode: str):
-    """Process search results into NewsStory objects with LLM enrichment."""
-    stories = []
-    
-    context = f"the {sector} sector" if mode == "Sector Scan" else f"{ticker}"
-    print(f"[FUNDAMENTALIST v6] Processing {len(search_results)} search results for {context}")
-    
-    for i, result in enumerate(search_results[:10]):
-        content = result.get('content', result.get('snippet', ''))
-        url = result.get('url', 'https://markets.example.com')
-        source = extract_source(url)
-        
-        print(f"[FUNDAMENTALIST v6] Processing story {i+1}: {content[:60]}...")
-        
-        # Context-aware enrichment prompt
-        if mode == "Sector Scan":
-            enrichment_prompt = f"""Analyze this {sector} sector news:
+Return a NewsEnrichmentBatch containing all enriched stories in order."""
 
-"{content}"
 
-IMPORTANT SENTIMENT RULES:
-- If the news mentions growth, expansion, positive earnings, gains, or bullish outlook → "Positive"
-- If the news mentions layoffs, losses, regulatory issues, declines, or bearish outlook → "Negative"  
-- ONLY use "Neutral" if purely factual with no clear positive or negative implications
+@lru_cache(maxsize=4)
+def _get_sector_map(universe_version: str) -> Dict[str, str]:
+    try:
+        return get_sector_map(universe_version)
+    except Exception as exc:
+        logger.warning("Could not load VolSense sector_map (%s): %s", universe_version, exc)
+        return {}
 
-Respond with ONLY valid JSON (no markdown):
-{{"headline": "Clear headline about what happened in {sector} sector", "summary": "3-5 sentence summary explaining the news and its significance for {sector} sector", "sentiment": "Positive or Negative or Neutral"}}"""
-        else:
-            enrichment_prompt = f"""Analyze this financial news for {ticker}:
 
-"{content}"
+def get_sector_for_ticker(ticker: str, settings: Optional[AppSettings] = None) -> str:
+    """Resolve sector for a ticker using VolSense mapping, falling back to 'Technology'."""
+    cfg = settings or get_settings()
+    return _get_sector_map(cfg.volsense_universe_version).get(ticker.upper(), "Technology")
 
-IMPORTANT SENTIMENT RULES:
-- If the news mentions acquisitions, growth, expansion, positive earnings, stock gains → "Positive"
-- If the news mentions layoffs, losses, regulatory issues, stock declines, lawsuits → "Negative"  
-- ONLY use "Neutral" if purely factual with no clear positive or negative implications
 
-Respond with ONLY valid JSON (no markdown):
-{{"headline": "Clear headline about what happened with {ticker}", "summary": "3-5 sentence summary explaining the news and its likely impact on {ticker} stock", "sentiment": "Positive or Negative or Neutral"}}"""
-        
-        try:
-            enriched = llm.invoke(enrichment_prompt)
-            response_text = enriched.content if hasattr(enriched, 'content') else str(enriched)
-            
-            enriched_data = extract_json_from_response(response_text)
-            
-            # Validate sentiment value
-            sentiment = enriched_data.get('sentiment', 'Neutral')
-            if sentiment not in ['Positive', 'Negative', 'Neutral']:
-                # Try to infer from content
-                content_lower = content.lower()
-                if any(word in content_lower for word in ['acquisition', 'growth', 'beats', 'surge', 'rally', 'gains']):
-                    sentiment = 'Positive'
-                elif any(word in content_lower for word in ['layoffs', 'decline', 'loss', 'lawsuit', 'fall', 'drops']):
-                    sentiment = 'Negative'
-                else:
-                    sentiment = 'Neutral'
-            
-            story = NewsStory(
-                headline=enriched_data.get('headline', content[:100]),
-                summary=enriched_data.get('summary', content),
-                source=source,
-                url=url,
-                sentiment=sentiment
-            )
-            stories.append(story)
-            print(f"[FUNDAMENTALIST v6] Story {i+1} → {sentiment}")
-            
-        except Exception as e:
-            print(f"[FUNDAMENTALIST v6] Failed to enrich story {i+1}: {type(e).__name__}: {e}")
-            # Fallback with keyword-based sentiment
-            content_lower = content.lower()
-            if any(word in content_lower for word in ['acquisition', 'growth', 'beats', 'surge', 'rally', 'gains', 'expands']):
-                sentiment = 'Positive'
-            elif any(word in content_lower for word in ['layoffs', 'decline', 'loss', 'lawsuit', 'fall', 'drops', 'cuts']):
-                sentiment = 'Negative'
-            else:
-                sentiment = 'Neutral'
-            
-            story = NewsStory(
-                headline=content[:100] if len(content) > 100 else content,
+def extract_source(url: str) -> str:
+    """Extract a human-readable publication name from a URL."""
+    try:
+        domain = urlparse(url).netloc.replace("www.", "")
+        for key, value in _SOURCE_MAP.items():
+            if key in domain:
+                return value
+        prefix = domain.split(".")[0]
+        return prefix.capitalize() if prefix else "Market News"
+    except Exception:
+        return "Market News"
+
+
+def _keyword_sentiment(content: str) -> str:
+    lowered = content.lower()
+    if any(word in lowered for word in _POSITIVE_KEYWORDS):
+        return "Positive"
+    if any(word in lowered for word in _NEGATIVE_KEYWORDS):
+        return "Negative"
+    return "Neutral"
+
+
+def search_sector_news(
+    sector: str,
+    limit: int = 10,
+    search_fn: Optional[SearchFn] = None,
+) -> List[Dict[str, Any]]:
+    """Search for broad sector-wide news."""
+    fn = search_fn or search_tavily
+    query = f"{sector} sector news latest market trends earnings regulations announcements"
+    return fn(query, limit)
+
+
+def search_ticker_news(
+    ticker: str,
+    sector: str,
+    limit: int = 10,
+    search_fn: Optional[SearchFn] = None,
+) -> List[Dict[str, Any]]:
+    """Search for ticker-specific news."""
+    fn = search_fn or search_tavily
+    query = f"{ticker} stock news latest announcements earnings acquisitions mergers {sector}"
+    return fn(query, limit)
+
+
+def create_expanded_news_stories(
+    search_results: List[Dict[str, Any]],
+    sector: str,
+    ticker: str,
+    mode: str,
+    *,
+    llm: Optional[Any] = None,
+    settings: Optional[AppSettings] = None,
+    budget: Optional[LLMCallBudget] = None,
+) -> List[NewsStory]:
+    """Enrich search results into NewsStory records using ONE batched structured LLM call."""
+    if not search_results:
+        return []
+
+    cfg = settings or get_settings()
+    capped = search_results[: cfg.max_news_results_expanded]
+    context = f"the {sector} sector" if mode == "Sector Scan" else ticker
+
+    normalized_items = [
+        {
+            "content": str(item.get("content") or item.get("snippet") or ""),
+            "url": str(item.get("url") or "https://markets.example.com"),
+            "source": extract_source(str(item.get("url") or "https://markets.example.com")),
+        }
+        for item in capped
+    ]
+
+    model = (
+        llm
+        if llm is not None
+        else get_llm(cfg, temperature=cfg.llm_temperature_research, budget=budget)
+    )
+    try:
+        batch_runnable = model.with_structured_output(NewsEnrichmentBatch)
+        prompt = (
+            f"Context: {context} (mode={mode}).\n"
+            f"Raw search items:\n{json.dumps(normalized_items, indent=2)}"
+        )
+        batch = batch_runnable.invoke(
+            [SystemMessage(content=BATCH_ENRICHMENT_PROMPT), HumanMessage(content=prompt)]
+        )
+        if isinstance(batch, NewsEnrichmentBatch) and batch.stories:
+            return batch.stories
+    except LLMBudgetExceededError:
+        raise
+    except Exception as exc:
+        logger.warning(
+            "Batched news enrichment failed for %s (%s); using keyword fallback.",
+            context,
+            exc,
+        )
+
+    # Deterministic fallback when LLM enrichment fails or returns empty.
+    fallback_stories: List[NewsStory] = []
+    for item in normalized_items:
+        content = item["content"]
+        sentiment = _keyword_sentiment(content)
+        fallback_stories.append(
+            NewsStory(
+                headline=content[:100] if len(content) > 100 else (content or f"{context} update"),
                 summary=content if len(content) > 50 else f"News update regarding {context}.",
-                source=source,
-                url=url,
-                sentiment=sentiment
+                source=item["source"],
+                url=item["url"],
+                sentiment=sentiment,  # type: ignore[arg-type]
             )
-            stories.append(story)
-    
-    print(f"[FUNDAMENTALIST v6] Created {len(stories)} total stories")
-    return stories
+        )
+    return fallback_stories
 
-def fundamentalist_agent(state):
-    """
-    Main agent function supporting both expanded and restricted modes.
-    
-    State should contain:
-    - ticker: The ticker symbol
-    - expanded: True for expanded mode (with news stories), False for restricted
-    - mode: "Sector Scan" for sector-wide news, "Ticker Deep Dive" for ticker-specific
-    - sector: (optional) The sector name if already known (for Sector Scan mode)
-    """
-    ticker = state['ticker']
-    expanded = state.get("expanded", False)
-    mode = state.get("mode", "Ticker Deep Dive")  # Default to ticker-specific
-    
-    print(f"\n[FUNDAMENTALIST v6] ========== NEW REQUEST ==========")
-    print(f"[FUNDAMENTALIST v6] Ticker: {ticker}, Mode: {mode}, Expanded: {expanded}")
-    
-    # Get sector - either from state (for Sector Scan) or from VolSense mapping
-    if mode == "Sector Scan" and "sector" in state:
-        sector = state["sector"]
-    else:
-        sector = get_sector_for_ticker(ticker)
-    print(f"[FUNDAMENTALIST v6] Sector: {sector}")
-    
-    # Search based on mode
-    limit = 10 if expanded else 5
+
+def fundamentalist_agent(
+    state: Dict[str, Any],
+    *,
+    llm: Optional[Any] = None,
+    search_fn: Optional[SearchFn] = None,
+    sentiment_cache: Optional[SentimentCache] = None,
+    settings: Optional[AppSettings] = None,
+    budget: Optional[LLMCallBudget] = None,
+) -> Dict[str, Any]:
+    """Analyze sector or ticker event risk with TTL caching and batched news enrichment."""
+    cfg = settings or get_settings()
+    ticker = state["ticker"].upper()
+    expanded = bool(state.get("expanded", False))
+    mode = state.get("mode", "Ticker Deep Dive")
+    use_cache = bool(state.get("use_cache", True))
+    cache = sentiment_cache if sentiment_cache is not None else SentimentCache.get_instance()
+
+    sector = (
+        state["sector"]
+        if (mode == "Sector Scan" and state.get("sector"))
+        else get_sector_for_ticker(ticker, cfg)
+    )
+    suffix = "exp" if expanded else "res"
+    cache_key = f"SECTOR:{sector}:{suffix}" if mode == "Sector Scan" else f"{ticker}:{suffix}"
+
+    if use_cache:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            logger.info("Fundamentalist cache hit for %s", cache_key)
+            return {"fundamental_signal": cached}
+
+    limit = cfg.max_news_results_expanded if expanded else cfg.max_news_results_restricted
     if mode == "Sector Scan":
-        # Sector-wide news for Sector Scan
-        search_results = search_sector_news(sector, limit)
+        search_results = search_sector_news(sector, limit=limit, search_fn=search_fn)
     else:
-        # Ticker-specific news for Ticker Deep Dive
-        search_results = search_ticker_news(ticker, sector, limit)
-    
-    print(f"[FUNDAMENTALIST v6] Got {len(search_results)} search results")
-    
+        search_results = search_ticker_news(ticker, sector, limit=limit, search_fn=search_fn)
+
     if expanded:
-        # Create expanded news stories
-        expanded_news = create_expanded_news_stories(search_results, sector, ticker, mode)
-        print(f"[FUNDAMENTALIST v6] Created {len(expanded_news)} expanded news stories")
-        
-        # Calculate sentiment from stories
-        sentiment_values = {'Positive': 0.5, 'Negative': -0.5, 'Neutral': 0.0}
-        if expanded_news:
-            sentiments = [sentiment_values.get(s.sentiment, 0.0) for s in expanded_news]
-            avg_sentiment = sum(sentiments) / len(sentiments)
-            
-            # Log sentiment distribution
-            pos_count = sum(1 for s in expanded_news if s.sentiment == 'Positive')
-            neg_count = sum(1 for s in expanded_news if s.sentiment == 'Negative')
-            neu_count = sum(1 for s in expanded_news if s.sentiment == 'Neutral')
-            print(f"[FUNDAMENTALIST v6] Sentiment distribution: +{pos_count} / -{neg_count} / ~{neu_count}")
-        else:
-            avg_sentiment = 0.0
-        
-        # Determine risk level based on sentiment
+        expanded_news = create_expanded_news_stories(
+            search_results, sector, ticker, mode, llm=llm, settings=cfg, budget=budget
+        )
+        sentiment_values = {"Positive": 0.5, "Negative": -0.5, "Neutral": 0.0}
+        avg_sentiment = (
+            sum(sentiment_values.get(s.sentiment, 0.0) for s in expanded_news) / len(expanded_news)
+            if expanded_news
+            else 0.0
+        )
         if avg_sentiment < -0.15:
             risk_level = "HIGH"
         elif avg_sentiment > 0.15:
             risk_level = "LOW"
         else:
             risk_level = "MEDIUM"
-        
-        # Build relevance message based on mode
-        if mode == "Sector Scan":
-            relevance_msg = f"The {sector} sector trends will impact all related stocks including {ticker}. Monitor sector-wide developments for portfolio positioning."
-        else:
-            relevance_msg = f"{ticker}'s performance is directly affected by these developments. Recent news will likely impact {ticker}'s stock price and investor sentiment."
-        
-        # Manually construct SectorIntel
+
+        relevance_msg = (
+            f"The {sector} sector trends will impact all related stocks including {ticker}."
+            if mode == "Sector Scan"
+            else f"{ticker}'s performance is directly affected by these recent developments."
+        )
         intel = SectorIntel(
             sector=sector,
-            risk_level=risk_level,
+            risk_level=risk_level,  # type: ignore[arg-type]
             major_events=[story.headline for story in expanded_news[:5]],
             sentiment_score=round(avg_sentiment, 2),
             relevance_to_ticker=relevance_msg,
-            expanded_news=expanded_news
+            expanded_news=expanded_news,
         )
-        
-        print(f"[FUNDAMENTALIST v6] Final: risk={risk_level}, sentiment={avg_sentiment:.2f}")
+        if expanded_news:
+            cache.set(cache_key, intel)
         return {"fundamental_signal": intel}
-    
-    else:
-        # Restricted mode: use structured output
-        messages = [HumanMessage(content=f"Analyze sector risks for {ticker}. Search results: {json.dumps(search_results, indent=2)}")]
-        response = fundamentalist_runnable.invoke([SystemMessage(content=RESTRICTED_PROMPT)] + messages)
-        return {"fundamental_signal": response}
+
+    model = (
+        llm
+        if llm is not None
+        else get_llm(cfg, temperature=cfg.llm_temperature_research, budget=budget)
+    )
+    runnable = model.with_structured_output(SectorIntel)
+    messages = [
+        HumanMessage(
+            content=(
+                f"Analyze sector risks for {ticker} (sector={sector}). "
+                f"Search results: {json.dumps(search_results, indent=2)}"
+            )
+        )
+    ]
+    response = runnable.invoke([SystemMessage(content=RESTRICTED_PROMPT)] + messages)
+    if isinstance(response, SectorIntel):
+        cache.set(cache_key, response)
+    return {"fundamental_signal": response}
