@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AlphaCouncil Handoff — Milestone 1 (uv Packaging &amp; Offline Test Harness)</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #181b23;
+      --border: #2a2f3d;
+      --text: #e6e9f0;
+      --muted: #9aa4b2;
+      --accent: #4da6ff;
+      --green: #3fb950;
+      --amber: #d29922;
+      --code-bg: #11141c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2rem;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container { max-width: 960px; margin: 0 auto; }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1.25rem;
+      margin-bottom: 1.75rem;
+    }
+    h1 { margin: 0 0 0.4rem 0; font-size: 1.75rem; }
+    .meta { color: var(--muted); font-size: 0.92rem; display: flex; flex-wrap: wrap; gap: 1rem; }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.6rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: rgba(63, 185, 80, 0.15);
+      color: var(--green);
+      border: 1px solid rgba(63, 185, 80, 0.4);
+    }
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+    h2 { margin-top: 0; font-size: 1.2rem; color: var(--accent); }
+    h3 { font-size: 1rem; margin-bottom: 0.4rem; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: var(--code-bg);
+      padding: 0.15rem 0.4rem;
+      border-radius: 4px;
+      font-size: 0.88rem;
+    }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.9rem 1rem;
+      overflow-x: auto;
+      font-size: 0.86rem;
+    }
+    pre code { background: none; padding: 0; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+      margin-top: 0.5rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.55rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 600; }
+    ul { padding-left: 1.25rem; }
+    li { margin-bottom: 0.35rem; }
+    .pass { color: var(--green); font-weight: 600; }
+    .note {
+      border-left: 3px solid var(--amber);
+      padding: 0.6rem 0.9rem;
+      background: rgba(210, 153, 34, 0.08);
+      border-radius: 0 6px 6px 0;
+      font-size: 0.92rem;
+      margin-top: 0.75rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>AlphaCouncil v2 — Milestone 1 Handoff</h1>
+      <div class="meta">
+        <span><strong>Branch:</strong> <code>refactor/v2-architecture</code></span>
+        <span><strong>Scope:</strong> Architectural Audit + <code>uv</code> Packaging + Offline Test Harness</span>
+        <span class="badge">20 / 20 Tests Passing &bull; Ruff Clean</span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Plain-English Summary</h2>
+      <p>
+        This milestone establishes the modernization blueprint for AlphaCouncil and lays down a clean,
+        reproducible Python 3.11 developer and CI foundation—<strong>without modifying any core agent
+        logic or Streamlit UI behavior yet</strong>.
+      </p>
+      <ul>
+        <li><strong>Architectural Audit (<code>REFACTOR_PLAN.md</code>):</strong> Mapped the LangGraph DAG,
+          embedded VolSense PyTorch engine, persistence/execution services, and 6-page Streamlit UI.
+          Evaluated keeping Streamlit + a clean Pydantic service layer vs. migrating to FastAPI + React,
+          recommending Streamlit + Pydantic services for solo-dev/agent velocity, and broke the refactor
+          into 5 independent PR milestones.</li>
+        <li><strong>Modern <code>uv</code> Packaging:</strong> Replaced the 122-line <code>pip freeze</code>
+          <code>requirements.txt</code> and minimal <code>setup.py</code> with <code>pyproject.toml</code>
+          (using <code>hatchling</code>, an editable <code>volsense</code> local source, and a <code>dev</code>
+          dependency group), pinned Python <code>3.11</code> in <code>.python-version</code>, and locked all
+          161 resolved packages in <code>uv.lock</code>.</li>
+        <li><strong>Repository Hygiene:</strong> Removed tracked bytecode artifacts
+          (<code>modules/VolSense/volsense_core/models/__pycache__/*.pyc</code>) and the stray empty file
+          <code>alphacouncil/data/__</code>.</li>
+        <li><strong>Offline-by-Default Test Harness:</strong> Added <code>tests/conftest.py</code> with an
+          <code>autouse</code> offline guard that strips API keys and blocks raw sockets, DNS lookups,
+          <code>requests</code>, <code>httpx</code>, <code>urllib3</code>, <code>aiohttp</code>,
+          <code>curl_cffi</code> (used by <code>yfinance</code>), <code>LiveMarketFeed.refresh_snapshot</code>,
+          <code>ChatGoogleGenerativeAI</code> (sync/async/streaming), and <code>TavilyClient</code>. Added
+          deterministic fixtures and 20 fast smoke tests in <code>tests/test_smoke.py</code>.</li>
+      </ul>
+      <div class="note">
+        <strong>Legacy Test Scripts:</strong> The 3 pre-existing imperative scripts
+        (<code>tests/test_execution.py</code>, <code>tests/test_graph.py</code>, <code>tests/test_tools.py</code>)
+        execute live API/disk calls on import and are excluded from <code>pytest</code> collection via
+        <code>pyproject.toml</code> until Milestones 3 &amp; 4 rewrite them as mocked unit tests.
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Verification &amp; Review Evidence</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Check</th>
+            <th>Command</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Environment Sync</td>
+            <td><code>uv sync --dev</code></td>
+            <td class="pass">PASS — Resolved 161 packages, built <code>alphacouncil</code> &amp; editable <code>volsense</code></td>
+          </tr>
+          <tr>
+            <td>Offline Smoke Suite</td>
+            <td><code>uv run pytest -v</code></td>
+            <td class="pass">PASS — 20 passed in 0.31s (0 network calls, 0 repo-CWD mutations)</td>
+          </tr>
+          <tr>
+            <td>Linter</td>
+            <td><code>uv run ruff check tests/</code></td>
+            <td class="pass">PASS — 0 errors</td>
+          </tr>
+          <tr>
+            <td>Pass 1 Review</td>
+            <td>Correctness, coverage &amp; isolation check</td>
+            <td class="pass">PASS — 100% coverage on <code>schema.py</code>, <code>risk_rules.py</code>, <code>universe.py</code>, <code>langchain_stub.py</code>; 85–89% on <code>portfolio.py</code>/<code>limits.py</code></td>
+          </tr>
+          <tr>
+            <td>Pass 2 Review</td>
+            <td>Fresh-context adversarial subagent audit</td>
+            <td class="pass">PASS — Caught &amp; fixed <code>curl_cffi</code> libcurl bypass, DNS leak, <code>LiveMarketFeed</code> silent exception swallow, async LLM/Tavily paths, explicit dev deps, and Ruff VolSense exclusion</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>Files Added / Modified / Removed</h3>
+      <ul>
+        <li><strong>Added:</strong> <code>REFACTOR_PLAN.md</code>, <code>pyproject.toml</code>, <code>.python-version</code>, <code>uv.lock</code>, <code>tests/conftest.py</code>, <code>tests/test_smoke.py</code>, <code>docs/handoffs/refactor-m1-uv-harness.html</code></li>
+        <li><strong>Lint Hygiene Only:</strong> <code>tests/test_execution.py</code>, <code>tests/test_graph.py</code>, <code>tests/test_tools.py</code> (trailing newline / import sort)</li>
+        <li><strong>Removed:</strong> <code>setup.py</code>, <code>requirements.txt</code>, <code>alphacouncil/data/__</code>, <code>modules/VolSense/volsense_core/models/__pycache__/__init__.cpython-311.pyc</code>, <code>modules/VolSense/volsense_core/models/__pycache__/volnetx.cpython-311.pyc</code></li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>3. Concept Reference Guide</h2>
+      <ul>
+        <li><strong><code>[tool.uv.sources]</code> Editable Path Dependency:</strong> Declares <code>volsense = { path = "modules/VolSense", editable = true }</code> in <code>pyproject.toml</code> so <code>uv sync</code> installs the vendored VolSense library in editable mode without needing legacy <code>-e modules/VolSense</code> flags in <code>requirements.txt</code>.</li>
+        <li><strong>PEP 735 <code>[dependency-groups]</code>:</strong> Standardizes dev-only tooling (<code>pytest</code>, <code>pytest-cov</code>, <code>ruff</code>) separately from runtime package dependencies so production builds stay lean.</li>
+        <li><strong>Defense-in-Depth Offline Test Guard:</strong> Patching Python's <code>socket.socket</code> alone does not stop C-extension HTTP clients like <code>curl_cffi</code> (used under the hood by modern <code>yfinance</code>). Guarding DNS (<code>socket.getaddrinfo</code>), sockets, Python HTTP stacks, <code>curl_cffi</code>, and SDK methods ensures tests are deterministic and never incur accidental API spend.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>4. Manual Test Command</h2>
+      <p>Run this single command from the repository root to sync the environment, execute the offline smoke suite, and verify linting:</p>
+      <pre><code>uv sync --dev &amp;&amp; uv run pytest -v &amp;&amp; uv run ruff check tests/</code></pre>
+    </section>
+  </div>
+</body>
+</html>

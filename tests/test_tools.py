@@ -1,5 +1,5 @@
 # test_tools.py
-from alphacouncil.tools.vol_tools import get_volatility_forecast, get_sector_trends
+from alphacouncil.tools.vol_tools import get_sector_trends, get_volatility_forecast
 
 print("--- Testing Ticker Forecast ---")
 # This should trigger the model load (might take 10-20s)

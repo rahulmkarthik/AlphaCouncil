@@ -1,0 +1,66 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "alphacouncil"
+version = "0.2.0"
+description = "Autonomous multi-agent investment committee combining VolSense volatility forecasting with LangGraph orchestration."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = { file = "LICENSE" }
+dependencies = [
+    "volsense",
+    "langchain>=1.0.0",
+    "langchain-core>=1.0.0",
+    "langchain-community>=0.4.0",
+    "langchain-google-genai>=4.0.0",
+    "langgraph>=1.0.0",
+    "langsmith>=0.4.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "python-dotenv>=1.0.0",
+    "tavily-python>=0.7.0",
+    "streamlit>=1.40.0",
+    "pandas>=2.2.0",
+    "numpy>=2.0.0",
+    "plotly>=5.24.0",
+    "matplotlib>=3.9.0",
+    "seaborn>=0.13.0",
+    "yfinance>=0.2.50",
+    "torch>=2.5.0",
+    "arch>=6.3.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.0",
+    "pytest>=8.3.0",
+    "pytest-cov>=6.0.0",
+    "requests>=2.32.0",
+    "ruff>=0.8.0",
+]
+
+[tool.uv.sources]
+volsense = { path = "modules/VolSense", editable = true }
+
+[tool.hatch.build.targets.wheel]
+packages = ["alphacouncil"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+exclude = ["modules/VolSense"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Legacy imperative scripts (hit live APIs / mutate disk on import); scheduled for rewrite in Milestones 3 & 4.
+addopts = [
+    "-q",
+    "--ignore=tests/test_execution.py",
+    "--ignore=tests/test_graph.py",
+    "--ignore=tests/test_tools.py",
+]
