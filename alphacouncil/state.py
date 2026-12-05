@@ -1,18 +1,30 @@
-import operator
-from typing import Annotated, List, TypedDict, Union
+"""Single source of truth for LangGraph AgentState."""
 
-class AgentState(TypedDict):
-    # Inputs
+from __future__ import annotations
+
+from typing import Annotated, Any, Dict, Optional, TypedDict
+
+from langgraph.graph.message import add_messages
+
+from alphacouncil.schema import (
+    RiskAssessment,
+    SectorIntel,
+    TechnicalSignal,
+    TradeRequest,
+)
+
+
+class AgentState(TypedDict, total=False):
+    """Shared typed state passed across Technician, Fundamentalist, and Risk Manager nodes."""
+
+    messages: Annotated[list, add_messages]
     ticker: str
-    
-    # Agent Outputs (The "Debate")
-    technical_signal: Annotated[str, "The raw signal from the Technician"]
-    fundamental_signal: Annotated[str, "The news/macro check from the Fundamentalist"]
-    risk_assessment: Annotated[str, "The constraints check from the Risk Manager"]
-    
-    # Decision
-    final_action: str # "BUY", "SELL", "HEDGE", "WAIT"
-    reasoning: str
-    
-    # Iteration control (to prevent infinite debates)
-    iteration_count: int
+    mode: str
+    expanded: bool
+    sector: Optional[str]
+    use_cache: bool
+    trade_request: Optional[TradeRequest]
+    technical_signal: Optional[TechnicalSignal]
+    fundamental_signal: Optional[SectorIntel]
+    risk_assessment: Optional[RiskAssessment]
+    raw_vol_data: Optional[Dict[str, Any]]

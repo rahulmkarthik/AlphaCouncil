@@ -1,22 +1,23 @@
+"""Technician agent: translates VolSense quantitative signals into structured trade views."""
+
+from __future__ import annotations
+
 import json
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_core.messages import SystemMessage, HumanMessage, ToolMessage
-from alphacouncil.tools.vol_tools import get_vol_metrics
+import logging
+from typing import Any, Callable, Dict, Optional
+
+from langchain_core.messages import HumanMessage, SystemMessage
+
+from alphacouncil.config import AppSettings, get_settings
+from alphacouncil.llm import get_llm
 from alphacouncil.schema import TechnicalSignal
+from alphacouncil.tools.vol_tools import get_vol_metrics
 
-# Initialize Gemini 3.0 Pro
-llm = ChatGoogleGenerativeAI(
-    model="gemini-2.0-flash-exp", # Or gemini-1.5-pro
-    temperature=0,
-    max_retries=2
-)
+logger = logging.getLogger(__name__)
 
-# Bind Tools
-tools = [get_vol_metrics]
-technician_runnable = llm.bind_tools(tools).with_structured_output(TechnicalSignal)
+VolFetcher = Callable[[str], Dict[str, Any]]
 
-# SIMPLIFIED PROMPT
-SYSTEM_PROMPT = """You are 'The Technician', an expert Quantitative Researcher. 
+SYSTEM_PROMPT = """You are 'The Technician', an expert Quantitative Researcher.
 You are receiving pre-calculated signals from the VolSense 2.0 Engine.
 
 INPUT DATA STRUCTURE:
@@ -27,33 +28,51 @@ INPUT DATA STRUCTURE:
 INSTRUCTIONS:
 1. **TRUST THE ENGINE**: Do not recalculate Z-scores. Use `signal.position` as your primary truth.
 2. **TRANSLATE TO ACTION**:
-   - `BUY_DIP` / `LONG_EQUITY` -> Output Signal: **BUY** (Reason: "Bullish Trend" or "Mean Reversion Opportunity")
-   - `LONG_VOL_TREND` -> Output Signal: **BUY** (Reason: "Volatility Breakout")
-   - `DEFENSIVE` / `FADE_RALLY` -> Output Signal: **SELL** (Reason: "Crash Risk" or "Bearish Trend")
-   - `SHORT_VOL` / `NEUTRAL` -> Output Signal: **WAIT** or **HEDGE** (Reason: "Premium Selling" or "No Edge")
-   
-3. **EXPLAIN WITH MOMENTUM**: In your reasoning, explicitly mention if the 20d momentum supports or contradicts the volatility signal.
+   - `BUY_DIP` / `LONG_EQUITY` -> **BUY** (Bullish Trend / Mean Reversion)
+   - `LONG_VOL_TREND` -> **BUY** (Volatility Breakout)
+   - `DEFENSIVE` / `FADE_RALLY` -> **SELL** (Crash Risk / Bearish Trend)
+   - `SHORT_VOL` / `NEUTRAL` -> **WAIT** or **HEDGE** (Premium Selling / No Edge)
+3. **EXPLAIN WITH MOMENTUM**: State whether 20d momentum supports or contradicts the vol signal.
 
 Output strictly valid JSON matching the TechnicalSignal schema.
 """
 
-def technician_agent(state):
-    messages = state.get("messages", [])
-    if not messages:
-        messages = [HumanMessage(content=f"Analyze the volatility for {state['ticker']}")]
 
-    # 1. Run Agent
-    ai_msg = technician_runnable.invoke([SystemMessage(content=SYSTEM_PROMPT)] + messages)
-    
-    # 2. CAPTURE DATA (Same bridge logic, just ensuring it runs)
-    raw_data = None
+def _default_vol_fetcher(ticker: str) -> Dict[str, Any]:
     try:
-        data_json = get_vol_metrics.invoke({"ticker": state["ticker"]})
-        raw_data = json.loads(data_json)
-    except:
-        raw_data = {}
+        raw_json = get_vol_metrics.invoke({"ticker": ticker})
+        parsed = json.loads(raw_json)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError) as exc:
+        logger.warning("Failed to parse VolSense payload for %s: %s", ticker, exc)
+        return {}
 
+
+def technician_agent(
+    state: Dict[str, Any],
+    *,
+    llm: Optional[Any] = None,
+    vol_fetcher: Optional[VolFetcher] = None,
+    settings: Optional[AppSettings] = None,
+) -> Dict[str, Any]:
+    """Fetch VolSense metrics once and synthesize a structured TechnicalSignal."""
+    ticker = state["ticker"].upper()
+    fetcher = vol_fetcher or _default_vol_fetcher
+    raw_data = fetcher(ticker)
+
+    cfg = settings or get_settings()
+    model = llm if llm is not None else get_llm(cfg, temperature=cfg.llm_temperature_analytical)
+    runnable = model.with_structured_output(TechnicalSignal)
+
+    messages = list(state.get("messages") or [])
+    context_prompt = (
+        f"Analyze the volatility for {ticker}.\n"
+        f"Pre-calculated VolSense payload:\n{json.dumps(raw_data, indent=2)}"
+    )
+    messages.append(HumanMessage(content=context_prompt))
+
+    signal = runnable.invoke([SystemMessage(content=SYSTEM_PROMPT)] + messages)
     return {
-        "technical_signal": ai_msg,
-        "raw_vol_data": raw_data
+        "technical_signal": signal,
+        "raw_vol_data": raw_data,
     }

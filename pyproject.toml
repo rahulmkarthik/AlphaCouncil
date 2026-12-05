@@ -57,10 +57,8 @@ select = ["E", "F", "I", "W"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Legacy imperative scripts (hit live APIs / mutate disk on import); scheduled for rewrite in Milestones 3 & 4.
+# Legacy imperative script (scheduled for rewrite in Milestone 4).
 addopts = [
     "-q",
     "--ignore=tests/test_execution.py",
-    "--ignore=tests/test_graph.py",
-    "--ignore=tests/test_tools.py",
 ]
