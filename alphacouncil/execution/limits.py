@@ -59,7 +59,11 @@ def _portfolio_exposure_snapshot(state: Any, price_lookup: PriceLookup):
     existing_values: Dict[str, float] = {}
 
     for symbol, pos in state.holdings.items():
-        live_price = price_lookup(symbol) or pos.avg_price
+        raw_price = price_lookup(symbol)
+        if raw_price is not None and not math.isnan(float(raw_price)) and float(raw_price) > 0:
+            live_price = float(raw_price)
+        else:
+            live_price = pos.avg_price
         value = pos.quantity * live_price
         sector = _lookup_sector(symbol)
         sector_totals[sector] += value

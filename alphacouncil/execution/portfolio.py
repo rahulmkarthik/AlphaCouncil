@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -95,7 +96,19 @@ class PortfolioService:
                     data = json.load(handle)
                 return PortfolioState(**data)
             except Exception as exc:
-                logger.warning("Failed to load portfolio %s: %s. Starting fresh.", path, exc)
+                backup_path = path.with_suffix(
+                    f".corrupt.{datetime.now().strftime('%Y%m%d%H%M%S')}.json"
+                )
+                try:
+                    shutil.copy2(path, backup_path)
+                    logger.warning(
+                        "Failed to load portfolio %s (%s); backed up to %s and starting fresh.",
+                        path,
+                        exc,
+                        backup_path,
+                    )
+                except OSError:
+                    logger.warning("Failed to load portfolio %s: %s. Starting fresh.", path, exc)
 
         return PortfolioState(
             cash_balance=100000.0,
@@ -113,6 +126,8 @@ class PortfolioService:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(self.state.model_dump_json(indent=2))
+                handle.flush()
+                os.fsync(handle.fileno())
             os.replace(tmp_name, path)
         except Exception:
             if os.path.exists(tmp_name):

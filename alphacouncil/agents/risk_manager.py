@@ -15,7 +15,7 @@ from alphacouncil.data.live_feed import LiveMarketFeed
 from alphacouncil.execution.limits import PriceLookup, compute_position_headroom
 from alphacouncil.execution.portfolio import PortfolioService
 from alphacouncil.execution.risk_rules import DEFAULT_LIMITS
-from alphacouncil.llm import get_llm
+from alphacouncil.llm import LLMCallBudget, get_llm
 from alphacouncil.schema import RiskAssessment, SectorIntel, TechnicalSignal, TradeRequest
 
 logger = logging.getLogger(__name__)
@@ -103,6 +103,7 @@ def risk_manager_agent(
     portfolio_service: Optional[PortfolioService] = None,
     price_lookup: Optional[PriceLookup] = None,
     settings: Optional[AppSettings] = None,
+    budget: Optional[LLMCallBudget] = None,
 ) -> Dict[str, Any]:
     """Validate trade against hard/soft risk gates and formalize approval via LLM."""
     ticker = state["ticker"].upper()
@@ -115,6 +116,17 @@ def risk_manager_agent(
     action, target_qty, is_manual = _parse_action_and_qty(
         state, tech_signal, fund_signal, live_price
     )
+
+    if action not in ("BUY", "SELL"):
+        return {
+            "risk_assessment": RiskAssessment(
+                verdict="REJECTED",
+                reason=f"HARD STOP: Unsupported trade action '{action}'.",
+                approved_quantity=0,
+                max_exposure_allowed=0.0,
+                risk_score=10,
+            )
+        }
 
     # --- SELL ORDERS ---
     if action == "SELL":
@@ -288,7 +300,11 @@ def risk_manager_agent(
     )
 
     cfg = settings or get_settings()
-    model = llm if llm is not None else get_llm(cfg, temperature=cfg.llm_temperature_analytical)
+    model = (
+        llm
+        if llm is not None
+        else get_llm(cfg, temperature=cfg.llm_temperature_analytical, budget=budget)
+    )
     runnable = model.with_structured_output(RiskAssessment)
     response = runnable.invoke(
         [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=context)]
@@ -296,6 +312,10 @@ def risk_manager_agent(
 
     if response.verdict == "APPROVED":
         response.approved_quantity = target_qty
+    elif response.verdict == "MODIFIED":
+        response.approved_quantity = max(0, min(response.approved_quantity, limits["max_qty"]))
+    else:
+        response.approved_quantity = 0
     response.max_exposure_allowed = allowable_capital
 
     return {"risk_assessment": response}

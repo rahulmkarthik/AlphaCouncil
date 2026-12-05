@@ -13,7 +13,7 @@ from volsense_inference.sector_mapping import get_sector_map
 
 from alphacouncil.config import AppSettings, get_settings
 from alphacouncil.data.sentiment_cache import SentimentCache
-from alphacouncil.llm import get_llm
+from alphacouncil.llm import LLMBudgetExceededError, LLMCallBudget, get_llm
 from alphacouncil.schema import NewsEnrichmentBatch, NewsStory, SectorIntel
 from alphacouncil.tools.search_tools import search_tavily
 
@@ -138,6 +138,7 @@ def create_expanded_news_stories(
     *,
     llm: Optional[Any] = None,
     settings: Optional[AppSettings] = None,
+    budget: Optional[LLMCallBudget] = None,
 ) -> List[NewsStory]:
     """Enrich search results into NewsStory records using ONE batched structured LLM call."""
     if not search_results:
@@ -156,7 +157,11 @@ def create_expanded_news_stories(
         for item in capped
     ]
 
-    model = llm if llm is not None else get_llm(cfg, temperature=cfg.llm_temperature_research)
+    model = (
+        llm
+        if llm is not None
+        else get_llm(cfg, temperature=cfg.llm_temperature_research, budget=budget)
+    )
     try:
         batch_runnable = model.with_structured_output(NewsEnrichmentBatch)
         prompt = (
@@ -168,6 +173,8 @@ def create_expanded_news_stories(
         )
         if isinstance(batch, NewsEnrichmentBatch) and batch.stories:
             return batch.stories
+    except LLMBudgetExceededError:
+        raise
     except Exception as exc:
         logger.warning(
             "Batched news enrichment failed for %s (%s); using keyword fallback.",
@@ -199,6 +206,7 @@ def fundamentalist_agent(
     search_fn: Optional[SearchFn] = None,
     sentiment_cache: Optional[SentimentCache] = None,
     settings: Optional[AppSettings] = None,
+    budget: Optional[LLMCallBudget] = None,
 ) -> Dict[str, Any]:
     """Analyze sector or ticker event risk with TTL caching and batched news enrichment."""
     cfg = settings or get_settings()
@@ -213,9 +221,10 @@ def fundamentalist_agent(
         if (mode == "Sector Scan" and state.get("sector"))
         else get_sector_for_ticker(ticker, cfg)
     )
-    cache_key = f"SECTOR:{sector}" if mode == "Sector Scan" else ticker
+    suffix = "exp" if expanded else "res"
+    cache_key = f"SECTOR:{sector}:{suffix}" if mode == "Sector Scan" else f"{ticker}:{suffix}"
 
-    if use_cache and not expanded:
+    if use_cache:
         cached = cache.get(cache_key)
         if cached is not None:
             logger.info("Fundamentalist cache hit for %s", cache_key)
@@ -229,7 +238,7 @@ def fundamentalist_agent(
 
     if expanded:
         expanded_news = create_expanded_news_stories(
-            search_results, sector, ticker, mode, llm=llm, settings=cfg
+            search_results, sector, ticker, mode, llm=llm, settings=cfg, budget=budget
         )
         sentiment_values = {"Positive": 0.5, "Negative": -0.5, "Neutral": 0.0}
         avg_sentiment = (
@@ -260,7 +269,11 @@ def fundamentalist_agent(
         cache.set(cache_key, intel)
         return {"fundamental_signal": intel}
 
-    model = llm if llm is not None else get_llm(cfg, temperature=cfg.llm_temperature_research)
+    model = (
+        llm
+        if llm is not None
+        else get_llm(cfg, temperature=cfg.llm_temperature_research, budget=budget)
+    )
     runnable = model.with_structured_output(SectorIntel)
     messages = [
         HumanMessage(

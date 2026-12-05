@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AlphaCouncil v2 Refactor Handoff (Milestones 1–5)</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #181b23;
+      --border: #2a2f3d;
+      --text: #e6e9f0;
+      --muted: #9aa4b2;
+      --accent: #4da6ff;
+      --green: #3fb950;
+      --amber: #d29922;
+      --code-bg: #11141c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2rem;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container { max-width: 980px; margin: 0 auto; }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1.25rem;
+      margin-bottom: 1.75rem;
+    }
+    h1 { margin: 0 0 0.4rem 0; font-size: 1.8rem; }
+    .meta { color: var(--muted); font-size: 0.92rem; display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: rgba(63, 185, 80, 0.15);
+      color: var(--green);
+      border: 1px solid rgba(63, 185, 80, 0.4);
+    }
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+    h2 { margin-top: 0; font-size: 1.2rem; color: var(--accent); }
+    h3 { font-size: 1rem; margin-bottom: 0.4rem; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: var(--code-bg);
+      padding: 0.15rem 0.4rem;
+      border-radius: 4px;
+      font-size: 0.88rem;
+    }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.9rem 1rem;
+      overflow-x: auto;
+      font-size: 0.86rem;
+    }
+    pre code { background: none; padding: 0; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+      margin-top: 0.5rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.55rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    ul { padding-left: 1.25rem; }
+    li { margin-bottom: 0.35rem; }
+    .pass { color: var(--green); font-weight: 600; }
+    .note {
+      border-left: 3px solid var(--amber);
+      padding: 0.65rem 0.95rem;
+      background: rgba(210, 153, 34, 0.08);
+      border-radius: 0 6px 6px 0;
+      font-size: 0.92rem;
+      margin-top: 0.75rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>AlphaCouncil v2 Architecture Refactor — Handoff (M1–M5)</h1>
+      <div class="meta">
+        <span><strong>Branch:</strong> <code>refactor/v2-architecture</code></span>
+        <span><strong>Milestones Completed:</strong> M1, M2, M3, M4, M5</span>
+        <span class="badge">56 / 56 Tests Passing &bull; 75% Coverage &bull; Ruff Clean</span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Plain-English Summary</h2>
+      <p>
+        AlphaCouncil has been modernized from an import-time-coupled prototype into a clean,
+        testable, layered Python 3.11 architecture while keeping Streamlit for rapid quant iteration:
+      </p>
+      <ul>
+        <li><strong>M1 — Packaging &amp; Offline Test Harness:</strong> Migrated to <code>uv</code>
+          (<code>pyproject.toml</code>, <code>.python-version</code>, <code>uv.lock</code>), removed
+          tracked <code>.pyc</code> / stray artifacts, and built a defense-in-depth offline
+          <code>pytest</code> guard blocking DNS, sockets, <code>curl_cffi</code>, HTTP clients,
+          <code>yfinance</code>, Gemini, and Tavily.</li>
+        <li><strong>M2 — Centralized Settings &amp; Atomic Storage:</strong> Added
+          <code>AppSettings</code> (<code>pydantic-settings</code>) supporting both
+          <code>ALPHACOUNCIL_*</code> and standard API key env vars, a lazy <code>get_llm()</code>
+          factory with <code>LLMCallBudget</code> cost caps, and crash-safe atomic writes
+          (<code>mkstemp</code> + <code>fsync</code> + <code>os.replace</code>) with corruption backups
+          in <code>PortfolioService</code>, <code>DailyCacheManager</code>, <code>LiveMarketFeed</code>,
+          and optional disk-backed <code>SentimentCache</code>.</li>
+        <li><strong>M3 — Decoupled Agents &amp; Batched Fundamentalist:</strong> Unified
+          <code>AgentState</code> in <code>alphacouncil/state.py</code>, removed all import-time LLM
+          instantiation, eliminated the Technician's duplicate VolSense fetch, and replaced the
+          Fundamentalist's N-loop (up to 10 sequential LLM calls) with a <strong>single batched
+          structured-output call</strong> (<code>NewsEnrichmentBatch</code>) plus mode-namespaced
+          <code>SentimentCache</code> keys.</li>
+        <li><strong>M4 — Pydantic Service Facade &amp; Execution Hardening:</strong> Added
+          <code>CouncilService</code> (<code>alphacouncil/services/council_service.py</code>), typed
+          <code>PositionHeadroom</code>, <code>RiskLimits</code>, and <code>TradeExecutionResult</code>
+          models, and NaN-safe mark-to-market guards.</li>
+        <li><strong>M5 — Thin Streamlit UI, War Room &amp; <code>AppTest</code>:</strong> Extracted
+          <code>app/ui_bootstrap.py</code> (shared secrets bridge, terminal CSS, injectable
+          <code>get_council_service()</code>), removed the <code>importlib.reload</code> hack, wired
+          <code>4_⚔️_War_Room.py</code> to real <code>CouncilService.analyze_ticker()</code> traces,
+          and added headless Streamlit <code>AppTest</code> smoke tests.</li>
+      </ul>
+      <div class="note">
+        <strong>Next Step — Milestone 6 (VolSense Module Upgrade):</strong> Ready to execute once
+        you specify the local path or git URL/branch of the updated sister <code>VolSense</code>
+        repository so we can replace <code>modules/VolSense</code> with its minimal MVP inference
+        surface and add <code>tests/test_volsense_contract.py</code>.
+      </div>
+    </section>
+
+    <section>
+      <h2>2. PR &amp; Verification Evidence</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Gate</th>
+            <th>Command / Scope</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Full Offline Test Suite</td>
+            <td><code>uv run --offline pytest -v</code></td>
+            <td class="pass">PASS — 56 passed in 9.26s (including 2 headless Streamlit <code>AppTest</code> tests)</td>
+          </tr>
+          <tr>
+            <td>Code Coverage</td>
+            <td><code>uv run --offline pytest --cov=alphacouncil</code></td>
+            <td class="pass">75% overall (100% <code>schema</code>/<code>state</code>/<code>risk_rules</code>, 98% <code>graph</code>, 97% <code>config</code>, 93% <code>portfolio</code>/<code>limits</code>, 89% <code>council_service</code>/<code>fundamentalist</code>)</td>
+          </tr>
+          <tr>
+            <td>Linter</td>
+            <td><code>uv run --offline ruff check ...</code></td>
+            <td class="pass">PASS — 0 errors across all refactored <code>alphacouncil/</code>, <code>app/</code>, and <code>tests/</code></td>
+          </tr>
+          <tr>
+            <td>Pass 2 Adversarial Review</td>
+            <td>Fresh-context subagent audit of M2–M5</td>
+            <td class="pass">PASS — Caught &amp; fixed: budget forwarding when <code>llm=None</code>, re-raising <code>LLMBudgetExceededError</code>, corrupt-portfolio backup + <code>fsync</code>, clamping <code>MODIFIED</code>/<code>REJECTED</code> verdicts, <code>NaN</code> holding-price guard, mode-namespaced <code>SentimentCache</code> keys, and <code>AliasChoices</code> for unprefixed API keys</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>3. Concept Reference Guide</h2>
+      <ul>
+        <li><strong>Atomic File Persistence (<code>mkstemp</code> + <code>fsync</code> + <code>os.replace</code>):</strong> Writing to a temporary file in the target directory, flushing OS buffers with <code>os.fsync</code>, and atomically renaming prevents truncated JSON ledgers if the process crashes mid-write.</li>
+        <li><strong>Batched Structured Output (<code>NewsEnrichmentBatch</code>):</strong> Packing up to 10 news snippets into one Pydantic-validated LLM call cuts latency and token overhead dramatically vs. sequential per-item calls while preserving strict schema guarantees.</li>
+        <li><strong>Dependency Injection + <code>AppTest</code>:</strong> Injecting a mocked <code>CouncilService</code> via <code>st.session_state["_council_service_override"]</code> enables deterministic headless UI verification of Streamlit pages in CI without launching a browser or spending API tokens.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>4. Manual Test Command</h2>
+      <p>Run the full offline test + lint suite:</p>
+      <pre><code>uv sync --dev &amp;&amp; uv run pytest -v &amp;&amp; uv run ruff check tests/ alphacouncil/config.py alphacouncil/llm.py alphacouncil/graph.py alphacouncil/state.py alphacouncil/schema.py alphacouncil/agents/ alphacouncil/services/ app/ui_bootstrap.py app/Home.py app/pages/4_⚔️_War_Room.py</code></pre>
+      <p>Or launch the Streamlit dashboard locally:</p>
+      <pre><code>uv run streamlit run app/Home.py</code></pre>
+    </section>
+  </div>
+</body>
+</html>

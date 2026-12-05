@@ -8,6 +8,7 @@ from typing import Optional
 import streamlit as st
 from dotenv import load_dotenv
 
+from alphacouncil.config import reset_settings_cache
 from alphacouncil.services import CouncilService
 
 _BASE_TERMINAL_CSS = """
@@ -34,6 +35,7 @@ def bridge_secrets() -> None:
             # No secrets.toml present (common in local dev and headless AppTest).
             pass
     load_dotenv()
+    reset_settings_cache()
 
 
 def bootstrap_page(

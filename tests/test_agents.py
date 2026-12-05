@@ -157,6 +157,29 @@ class TestFundamentalistAgent:
         assert intel.expanded_news is not None
         assert len(intel.expanded_news) == 2
 
+    def test_expanded_mode_propagates_budget_exceeded_error(
+        self,
+        isolated_sentiment_cache: SentimentCache,
+    ) -> None:
+        from alphacouncil.llm import BudgetedLLM, LLMBudgetExceededError, LLMCallBudget
+
+        class DummyLLM:
+            def with_structured_output(self, schema: Any) -> "DummyLLM":
+                return self
+
+            def invoke(self, payload: Any) -> Any:
+                return NewsEnrichmentBatch(stories=[])
+
+        exhausted = LLMCallBudget(max_calls=0)
+        budgeted = BudgetedLLM(DummyLLM(), exhausted)
+        with pytest.raises(LLMBudgetExceededError):
+            fundamentalist_agent(
+                {"ticker": "NVDA", "expanded": True},
+                llm=budgeted,
+                search_fn=lambda q, limit: [{"content": "News", "url": "https://reuters.com/1"}],
+                sentiment_cache=isolated_sentiment_cache,
+            )
+
 
 class TestRiskManagerAgent:
     def test_approves_valid_buy_with_typed_trade_request(

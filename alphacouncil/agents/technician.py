@@ -9,7 +9,7 @@ from typing import Any, Callable, Dict, Optional
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from alphacouncil.config import AppSettings, get_settings
-from alphacouncil.llm import get_llm
+from alphacouncil.llm import LLMCallBudget, get_llm
 from alphacouncil.schema import TechnicalSignal
 from alphacouncil.tools.vol_tools import get_vol_metrics
 
@@ -54,6 +54,7 @@ def technician_agent(
     llm: Optional[Any] = None,
     vol_fetcher: Optional[VolFetcher] = None,
     settings: Optional[AppSettings] = None,
+    budget: Optional[LLMCallBudget] = None,
 ) -> Dict[str, Any]:
     """Fetch VolSense metrics once and synthesize a structured TechnicalSignal."""
     ticker = state["ticker"].upper()
@@ -61,7 +62,11 @@ def technician_agent(
     raw_data = fetcher(ticker)
 
     cfg = settings or get_settings()
-    model = llm if llm is not None else get_llm(cfg, temperature=cfg.llm_temperature_analytical)
+    model = (
+        llm
+        if llm is not None
+        else get_llm(cfg, temperature=cfg.llm_temperature_analytical, budget=budget)
+    )
     runnable = model.with_structured_output(TechnicalSignal)
 
     messages = list(state.get("messages") or [])

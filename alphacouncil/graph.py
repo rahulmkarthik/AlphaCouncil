@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from dotenv import load_dotenv
 from langgraph.graph import END, START, StateGraph
 
 from alphacouncil.agents.fundamentalist import SearchFn, fundamentalist_agent
@@ -16,8 +15,6 @@ from alphacouncil.execution.limits import PriceLookup
 from alphacouncil.execution.portfolio import PortfolioService
 from alphacouncil.llm import BudgetedLLM, LLMCallBudget
 from alphacouncil.state import AgentState
-
-load_dotenv()
 
 
 def _wrap_budget(llm: Optional[Any], budget: Optional[LLMCallBudget]) -> Optional[Any]:
@@ -53,6 +50,7 @@ def build_graph(
             llm=tech_model,
             vol_fetcher=vol_fetcher,
             settings=settings,
+            budget=budget,
         )
 
     def _fund_node(state: AgentState) -> dict[str, Any]:
@@ -62,6 +60,7 @@ def build_graph(
             search_fn=search_fn,
             sentiment_cache=sentiment_cache,
             settings=settings,
+            budget=budget,
         )
 
     def _risk_node(state: AgentState) -> dict[str, Any]:
@@ -71,6 +70,7 @@ def build_graph(
             portfolio_service=portfolio_service,
             price_lookup=price_lookup,
             settings=settings,
+            budget=budget,
         )
 
     workflow = StateGraph(AgentState)

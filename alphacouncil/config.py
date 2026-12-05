@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Optional
 
-from pydantic import Field, SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -51,10 +51,19 @@ class AppSettings(BaseSettings):
     volsense_universe_version: str = Field(default="v507")
     volsense_history_start: str = Field(default="2015-01-01")
 
-    # --- Credentials (optional, read from standard env vars if not prefixed) ---
-    google_api_key: Optional[SecretStr] = Field(default=None)
-    tavily_api_key: Optional[SecretStr] = Field(default=None)
-    openai_api_key: Optional[SecretStr] = Field(default=None)
+    # --- Credentials (accepts both ALPHACOUNCIL_* and standard unprefixed env vars) ---
+    google_api_key: Optional[SecretStr] = Field(
+        default=None,
+        validation_alias=AliasChoices("ALPHACOUNCIL_GOOGLE_API_KEY", "GOOGLE_API_KEY"),
+    )
+    tavily_api_key: Optional[SecretStr] = Field(
+        default=None,
+        validation_alias=AliasChoices("ALPHACOUNCIL_TAVILY_API_KEY", "TAVILY_API_KEY"),
+    )
+    openai_api_key: Optional[SecretStr] = Field(
+        default=None,
+        validation_alias=AliasChoices("ALPHACOUNCIL_OPENAI_API_KEY", "OPENAI_API_KEY"),
+    )
 
     @property
     def resolved_data_dir(self) -> Path:

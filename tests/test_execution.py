@@ -118,3 +118,19 @@ class TestPortfolioTypedExecution:
             isolated_portfolio.execute_trade_typed("NVDA", "BUY", 5, math.nan).status == "REJECTED"
         )
         assert isolated_portfolio.execute_trade_typed("NVDA", "HOLD", 5, 120.0).status == "INVALID"
+
+    def test_nan_holding_price_falls_back_to_avg_price(self) -> None:
+        state = PortfolioState(
+            cash_balance=90000.0,
+            holdings={"AAPL": Position(ticker="AAPL", quantity=50, avg_price=200.0)},
+            trade_history=[],
+            last_updated="2026-01-01T00:00:00",
+        )
+        hr = compute_position_headroom(
+            "NVDA",
+            120.0,
+            state=state,
+            price_lookup=lambda ticker: math.nan,
+        )
+        assert hr.total_equity == pytest.approx(100000.0)
+        assert hr.holdings_value == pytest.approx(10000.0)
