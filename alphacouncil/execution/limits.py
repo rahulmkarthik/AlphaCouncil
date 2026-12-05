@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
+from functools import lru_cache
 from typing import Callable, Dict, Optional
 
-from alphacouncil.execution.risk_rules import DEFAULT_LIMITS
-from alphacouncil.data.live_feed import LiveMarketFeed
 from volsense_inference.sector_mapping import get_sector_map  # type: ignore
+
+from alphacouncil.config import get_settings
+from alphacouncil.data.live_feed import LiveMarketFeed
+from alphacouncil.execution.risk_rules import DEFAULT_LIMITS
 
 PriceLookup = Callable[[str], Optional[float]]
 
-_market_feed = LiveMarketFeed.get_instance()
-_sector_map = get_sector_map("v507")
+
+@lru_cache(maxsize=4)
+def _get_sector_map(universe_version: str) -> Dict[str, str]:
+    return get_sector_map(universe_version)
 
 
 def _lookup_sector(ticker: str) -> str:
-    return _sector_map.get(ticker.upper(), "Unknown")
+    sector_map = _get_sector_map(get_settings().volsense_universe_version)
+    return sector_map.get(ticker.upper(), "Unknown")
 
 
 def _portfolio_exposure_snapshot(state, price_lookup: PriceLookup):
@@ -47,11 +54,11 @@ def compute_position_headroom(
 
         state = PortfolioService().get_state()
 
-    price_lookup = price_lookup or _market_feed.get_price
+    resolved_lookup = price_lookup or LiveMarketFeed.get_instance().get_price
 
     ticker = ticker.upper()
     holdings_val, sector_totals, existing_values = _portfolio_exposure_snapshot(
-        state, price_lookup
+        state, resolved_lookup
     )
 
     total_equity = state.cash_balance + holdings_val
@@ -65,8 +72,6 @@ def compute_position_headroom(
     cash_balance = state.cash_balance
     cash_available = max(cash_balance - DEFAULT_LIMITS.MIN_CASH_BUFFER, 0.0)
 
-    # FIX: Check for NaN or invalid price before division
-    import math
     if price <= 0 or math.isnan(price):
         cash_max_qty = 0
         sector_max_qty = 0

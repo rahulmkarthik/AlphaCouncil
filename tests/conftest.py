@@ -219,14 +219,14 @@ def mock_price_lookup(mock_price_map: Dict[str, float]) -> Callable[[str], Optio
 @pytest.fixture
 def isolated_portfolio(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     mock_price_lookup: Callable[[str], Optional[float]],
 ) -> PortfolioService:
     """Create a PortfolioService backed by a temp JSON file with mocked live prices."""
-    from alphacouncil.execution import limits as limits_module
-
-    monkeypatch.setattr(limits_module._market_feed, "get_price", mock_price_lookup)
-    return PortfolioService(data_dir=str(tmp_path), filename="paper_portfolio.json")
+    return PortfolioService(
+        data_dir=tmp_path,
+        filename="paper_portfolio.json",
+        price_lookup=mock_price_lookup,
+    )
 
 
 @pytest.fixture
