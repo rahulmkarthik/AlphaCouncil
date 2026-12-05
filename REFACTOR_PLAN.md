@@ -66,7 +66,7 @@ For a solo-dev + agentic workflow, the bottleneck is not Streamlit's rendering e
 
 ---
 
-## 3. Modernization Roadmap (5 Independent PR Milestones)
+## 3. Modernization Roadmap (6 Independent PR Milestones)
 
 ### Milestone 1: `uv` Packaging, Hygiene & Offline Test Harness *(Current PR)*
 Establish a reproducible Python 3.11 environment, remove tracked junk/pyc files, and introduce an offline-by-default `pytest` + `ruff` harness without touching core agent or UI behavior.
@@ -133,3 +133,13 @@ Strip business logic, duplicate `st.secrets` boilerplate, and `importlib.reload`
   - `app/pages/4_⚔️_War_Room.py`
   - `app/pages/5_🔬_Ticker_Scope.py`
   - `tests/test_ui_smoke.py` *(new — Streamlit `AppTest` headless smoke tests)*
+
+### Milestone 6: VolSense Module Upgrade (MVP Runtime Integration)
+Replace the stale vendored `modules/VolSense` copy with the updated refactored sister VolSense release—trimming to the minimal MVP inference surface required by AlphaCouncil (`Forecast`, `SignalEngine`, `sector_mapping`, and production model checkpoints; dropping unused training/notebook/dashboard code or consuming VolSense as a pinned `uv` git/path dependency) and aligning `VolSenseService` with any updated API signatures.
+- **Exact files touched:**
+  - `modules/VolSense/**` *(replaced with updated MVP VolSense inference package + checkpoints, or removed if switched to a pinned git source in `pyproject.toml`)*
+  - `pyproject.toml` *(update `[tool.uv.sources]` for `volsense` and prune unnecessary transitive ML deps such as `torchvision`/`torchaudio` if no longer required)*
+  - `uv.lock` *(regenerated via `uv lock`)*
+  - `alphacouncil/tools/vol_tools.py` *(adapt `VolSenseService` to updated `Forecast` / `SignalEngine` / `sector_mapping` APIs)*
+  - `alphacouncil/data/live_feed.py`, `alphacouncil/execution/limits.py`, `alphacouncil/agents/fundamentalist.py` *(verify/update `get_sector_map` imports and contracts)*
+  - `tests/test_volsense_contract.py` *(new — offline contract tests verifying VolSense inference interface, sector map schema, and `VolSenseService` payload serialization)*
