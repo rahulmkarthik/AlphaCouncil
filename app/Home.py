@@ -1,34 +1,23 @@
-import streamlit as st
-import os
+"""AlphaCouncil Morning Briefing home page."""
+
+from __future__ import annotations
+
 from datetime import datetime
-from dotenv import load_dotenv
 
-# Internal Imports
-from alphacouncil.execution.portfolio import PortfolioService
+import streamlit as st
+
 from alphacouncil.tools.vol_tools import VolSenseService
-from alphacouncil.data.live_feed import LiveMarketFeed
+from app.ui_bootstrap import bootstrap_page, get_council_service
 
-# BRIDGE: Load secrets into environment variables for LangChain/Gemini
-# This works for both Local (reads secrets.toml) and Cloud (reads Secrets Management)
-if "GOOGLE_API_KEY" in st.secrets:
-    os.environ["GOOGLE_API_KEY"] = st.secrets["GOOGLE_API_KEY"]
-
-if "TAVILY_API_KEY" in st.secrets:
-    os.environ["TAVILY_API_KEY"] = st.secrets["TAVILY_API_KEY"]
-
-load_dotenv()
-
-st.set_page_config(
+bootstrap_page(
     page_title="AlphaCouncil Overview",
     page_icon="🏛️",
-    layout="wide"
+    include_base_css=False,
 )
 
-# Initialize Services
-portfolio = PortfolioService()
-pf_state = portfolio.get_state()
+council = get_council_service()
+snapshot = council.get_portfolio_snapshot()
 vol_service = VolSenseService.get_instance()
-market = LiveMarketFeed.get_instance()
 
 # --- HEADER ---
 st.title("☕ Morning Briefing")
@@ -37,35 +26,31 @@ st.markdown(f"**Date:** {datetime.now().strftime('%A, %B %d, %Y')}")
 # --- ROW 1: PORTFOLIO SNAPSHOT ---
 st.subheader("🏦 Portfolio Snapshot")
 c1, c2, c3 = st.columns(3)
-
-# Calculate Est Equity
-equity = pf_state.cash_balance
-for p in pf_state.holdings.values():
-    price = market.get_price(p.ticker) or p.avg_price
-    equity += (p.quantity * price)
-
-c1.metric("Net Liquidation Value", f"${equity:,.2f}", 
-          delta=f"{equity - 100000:,.2f} P&L")
-c2.metric("Cash Available", f"${pf_state.cash_balance:,.2f}")
-c3.metric("Active Positions", len(pf_state.holdings))
+c1.metric(
+    "Net Liquidation Value",
+    f"${snapshot.total_equity:,.2f}",
+    delta=f"{snapshot.total_pnl_vs_initial:,.2f} P&L",
+)
+c2.metric("Cash Available", f"${snapshot.cash_balance:,.2f}")
+c3.metric("Active Positions", snapshot.active_positions)
 
 st.divider()
 
 # --- ROW 2: MARKET OVERVIEW (VolSense) ---
 st.subheader("🌍 VolSense Market Scan")
-
-# Check if data is loaded
-if hasattr(vol_service, "_forecast_engine") and vol_service._forecast_engine:
-    st.success("✅ VolSense Engine is ready. View the full analysis in the **Technician's Console**.")
+if getattr(vol_service, "_forecast_engine", None):
+    st.success(
+        "✅ VolSense Engine is ready. View the full analysis in the **Technician's Console**."
+    )
 else:
     st.warning("VolSense Engine is in Standby. Visit the **Technician's Console** to initialize.")
 
 # --- NAVIGATION HINTS ---
 st.divider()
 st.markdown("### 🧭 Terminal Navigation")
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.page_link("pages/1_📐_Technician.py", label="Technician", icon="📐")
-c2.page_link("pages/2_📰_Fundamentalist.py", label="Fundamentalist", icon="📰")
-c3.page_link("pages/3_🏦_Risk_Vault.py", label="Risk Vault", icon="🏦")
-c4.page_link("pages/4_⚔️_War_Room.py", label="War Room", icon="⚔️")
-c5.page_link("pages/5_🔬_Ticker_Scope.py", label="Ticker Scope", icon="🔬")
+n1, n2, n3, n4, n5 = st.columns(5)
+n1.page_link("pages/1_📐_Technician.py", label="Technician", icon="📐")
+n2.page_link("pages/2_📰_Fundamentalist.py", label="Fundamentalist", icon="📰")
+n3.page_link("pages/3_🏦_Risk_Vault.py", label="Risk Vault", icon="🏦")
+n4.page_link("pages/4_⚔️_War_Room.py", label="War Room", icon="⚔️")
+n5.page_link("pages/5_🔬_Ticker_Scope.py", label="Ticker Scope", icon="🔬")

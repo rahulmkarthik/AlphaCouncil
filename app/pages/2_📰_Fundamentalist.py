@@ -2,44 +2,17 @@ import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 from datetime import datetime
-from dotenv import load_dotenv
-import importlib
-import sys
-import os
-
-if "GOOGLE_API_KEY" in st.secrets:
-    os.environ["GOOGLE_API_KEY"] = st.secrets["GOOGLE_API_KEY"]
-if "TAVILY_API_KEY" in st.secrets:
-    os.environ["TAVILY_API_KEY"] = st.secrets["TAVILY_API_KEY"]
-
-load_dotenv()  # Fallback for local development
-
-# Force reload of fundamentalist module to pick up code changes
-if 'alphacouncil.agents.fundamentalist' in sys.modules:
-    importlib.reload(sys.modules['alphacouncil.agents.fundamentalist'])
 
 # Internal Imports
-from alphacouncil.agents.fundamentalist import fundamentalist_agent
 from alphacouncil.schema import SectorIntel
 from volsense_inference.sector_mapping import get_sector_map
+from app.ui_bootstrap import bootstrap_page, get_council_service
 
 # 1. PAGE CONFIG
-st.set_page_config(
+bootstrap_page(
     page_title="Fundamentalist's Study",
     page_icon="📰",
-    layout="wide"
-)
-
-# Custom CSS (Terminal Vibe - matching Risk Vault)
-st.markdown("""
-<style>
-    .metric-card {
-        background-color: #1a1c24;
-        border: 1px solid #333;
-        padding: 15px;
-        border-radius: 8px;
-        text-align: center;
-    }
+    extra_css="""
     .news-card {
         background-color: #1a1c24;
         border-left: 4px solid #4da6ff;
@@ -57,8 +30,8 @@ st.markdown("""
     .risk-HIGH { background-color: #ff4444; color: white; }
     .risk-MEDIUM { background-color: #ffaa00; color: black; }
     .risk-LOW { background-color: #00ff00; color: black; }
-</style>
-""", unsafe_allow_html=True)
+    """,
+)
 
 # 2. SECTOR REPRESENTATIVES (for sector scan mode)
 SECTOR_REPRESENTATIVES = {
@@ -149,19 +122,13 @@ def analyze_query(mode: str, query: str):
             else:
                 ticker = query.upper()
             
-            # Call agent with mode context
-            state = {
-                "ticker": ticker, 
-                "messages": [], 
-                "expanded": True,
-                "mode": mode,  # "Sector Scan" or "Ticker Deep Dive"
-            }
-            # For Sector Scan, also pass the sector name directly
-            if mode == "Sector Scan":
-                state["sector"] = query  # query is the selected sector name
-            
-            result = fundamentalist_agent(state)
-            intel: SectorIntel = result["fundamental_signal"]
+            council = get_council_service()
+            intel: SectorIntel = council.scan_fundamentals(
+                ticker,
+                mode=mode,
+                sector=query if mode == "Sector Scan" else None,
+                expanded=True,
+            )
             
             # Store in session state
             analysis = {

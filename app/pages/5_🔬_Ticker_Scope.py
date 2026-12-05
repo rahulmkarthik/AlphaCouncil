@@ -2,32 +2,24 @@ import streamlit as st
 import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
-import os
-from dotenv import load_dotenv
 
-# STREAMLIT CLOUD
-if "GOOGLE_API_KEY" in st.secrets:
-    os.environ["GOOGLE_API_KEY"] = st.secrets["GOOGLE_API_KEY"]
-if "TAVILY_API_KEY" in st.secrets:
-    os.environ["TAVILY_API_KEY"] = st.secrets["TAVILY_API_KEY"]
-
-load_dotenv()  # Fallback for local development
 # --- Internal Imports ---
-from alphacouncil.graph import app as graph_app
 from alphacouncil.tools.vol_tools import VolSenseService
 from volsense_inference.sector_mapping import get_color
 from volsense_inference.sector_mapping import get_sector_map
+from app.ui_bootstrap import bootstrap_page, get_council_service
 
 # Load the allowed universe keys for validation
 VALID_UNIVERSE = set(get_sector_map("v507").keys())
 
 # 1. PAGE CONFIG
-st.set_page_config(
+bootstrap_page(
     page_title="Ticker Scope",
     page_icon="🔬",
-    layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="expanded",
+    include_base_css=False,
 )
+council = get_council_service()
 
 # Custom CSS
 st.markdown("""
@@ -146,8 +138,13 @@ with st.sidebar:
         else:
             with st.spinner(f"Running Deep Dive on {ticker_input}..."):
                 try:
-                    response = graph_app.invoke({"ticker": ticker_input})
-                    st.session_state["scope_result"] = response
+                    run_result = council.analyze_ticker(ticker_input)
+                    st.session_state["scope_result"] = {
+                        "technical_signal": run_result.technical_signal,
+                        "fundamental_signal": run_result.fundamental_signal,
+                        "risk_assessment": run_result.risk_assessment,
+                        "raw_vol_data": run_result.raw_vol_data,
+                    }
                     st.session_state["scope_ticker"] = ticker_input
                 except Exception as e:
                     st.error(f"Analysis Failed: {e}")
