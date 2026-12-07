@@ -1,72 +1,64 @@
-from alphacouncil.utils.langchain_stub import tool
-from alphacouncil.execution.portfolio import PortfolioService
-from alphacouncil.execution.risk_rules import DEFAULT_LIMITS
+"""LangChain execution tools for portfolio inspection, risk checks, and live pricing."""
+
+from __future__ import annotations
+
+import math
+
 from alphacouncil.data.live_feed import LiveMarketFeed
 from alphacouncil.execution.limits import compute_position_headroom
+from alphacouncil.execution.portfolio import PortfolioService
+from alphacouncil.execution.risk_rules import DEFAULT_LIMITS
+from alphacouncil.utils.langchain_stub import tool
 
-# Global: Market Feed (Keep global because it manages the cache/singleton)
-market_feed = LiveMarketFeed.get_instance()
-
-# Global: PortfolioService REMOVED to prevent stale state.
-# We now instantiate it fresh inside every tool.
 
 @tool
 def get_portfolio_summary() -> str:
     """Returns cash, holdings, and total exposure using LIVE prices."""
-    # FIX: Instantiate fresh to read the latest JSON state from disk
     portfolio = PortfolioService()
     state = portfolio.get_state()
-    
+    market_feed = LiveMarketFeed.get_instance()
+
     lines = [f"💰 CASH: ${state.cash_balance:,.2f}"]
-    
     total_exposure = 0.0
     lines.append("📊 HOLDINGS:")
-    
+
     if not state.holdings:
         lines.append("  (Empty)")
     else:
         for ticker, pos in state.holdings.items():
-            # USE REAL PRICE HERE
             live_price = market_feed.get_price(ticker) or pos.avg_price
             val = pos.quantity * live_price
-            
-            # Calculate Unrealized P&L (Preserved from your original file)
             pnl_pct = ((live_price / pos.avg_price) - 1) * 100
-            
             total_exposure += val
-            lines.append(f"  - {ticker}: {pos.quantity} shs @ ${live_price:.2f} (Avg: ${pos.avg_price:.2f}) [{pnl_pct:+.1f}%]")
-            
+            lines.append(
+                f"  - {ticker}: {pos.quantity} shs @ ${live_price:.2f} "
+                f"(Avg: ${pos.avg_price:.2f}) [{pnl_pct:+.1f}%]"
+            )
+
     lines.append(f"📉 TOTAL EXPOSURE: ${total_exposure:,.2f}")
     return "\n".join(lines)
 
+
 @tool
 def check_trade_risk(ticker: str, action: str, quantity: int) -> str:
-    """
-    Validates trade risk using LIVE prices.
-    Args:
-        ticker: Symbol
-        action: BUY/SELL
-        quantity: Number of shares
-    """
-    # FIX: Instantiate fresh to see the updated cash/holdings from recent trades
+    """Validates trade risk using LIVE prices."""
     portfolio = PortfolioService()
     state = portfolio.get_state()
+    market_feed = LiveMarketFeed.get_instance()
 
-    import math
-    
     price = market_feed.get_price(ticker)
     if price is None or (isinstance(price, float) and math.isnan(price)):
-        # Try refreshing the market feed
         market_feed.refresh_snapshot()
         price = market_feed.get_price(ticker)
-        
         if price is None or (isinstance(price, float) and math.isnan(price)):
-            return f"REJECTED: Could not fetch valid live price for {ticker}. Try clicking 'Refresh Market Data'."
+            return (
+                f"REJECTED: Could not fetch valid live price for {ticker}. "
+                "Try clicking 'Refresh Market Data'."
+            )
 
     action = action.upper()
     ticker = ticker.upper()
     total_cost = quantity * price
-    
 
     if action == "BUY":
         if state.cash_balance < total_cost:
@@ -128,11 +120,15 @@ def check_trade_risk(ticker: str, action: str, quantity: int) -> str:
 
         projected_cash = state.cash_balance - total_cost
         projected_sector_pct = (
-            headroom["current_sector_value"] + quantity * price
-        ) / headroom["total_equity"] if headroom["total_equity"] > 0 else 0.0
+            (headroom["current_sector_value"] + quantity * price) / headroom["total_equity"]
+            if headroom["total_equity"] > 0
+            else 0.0
+        )
         projected_position_pct = (
-            headroom["existing_position_value"] + quantity * price
-        ) / headroom["total_equity"] if headroom["total_equity"] > 0 else 0.0
+            (headroom["existing_position_value"] + quantity * price) / headroom["total_equity"]
+            if headroom["total_equity"] > 0
+            else 0.0
+        )
 
         return (
             f"APPROVED (Est. Price: ${price:.2f}, Total: ${total_cost:,.2f}, "
@@ -149,10 +145,11 @@ def check_trade_risk(ticker: str, action: str, quantity: int) -> str:
 
     return f"REJECTED: Unsupported action '{action}'"
 
+
 @tool
 def get_current_price(ticker: str) -> str:
     """Fetches the latest real-time price for a ticker."""
-    price = market_feed.get_price(ticker)
+    price = LiveMarketFeed.get_instance().get_price(ticker)
     if price:
         return f"{price:.2f}"
     return "Unavailable"

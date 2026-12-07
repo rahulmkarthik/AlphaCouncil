@@ -2,44 +2,18 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 from datetime import datetime
-from langchain_core.messages import HumanMessage
-import os
-from dotenv import load_dotenv
-
-# STREAMLIT CLOUD
-if "GOOGLE_API_KEY" in st.secrets:
-    os.environ["GOOGLE_API_KEY"] = st.secrets["GOOGLE_API_KEY"]
-if "TAVILY_API_KEY" in st.secrets:
-    os.environ["TAVILY_API_KEY"] = st.secrets["TAVILY_API_KEY"]
-
-load_dotenv()  # Fallback for local development
 
 # Internal Imports
 from alphacouncil.execution.portfolio import PortfolioService
-from alphacouncil.agents.risk_manager import risk_manager_agent
-from alphacouncil.agents.fundamentalist import fundamentalist_agent
 from alphacouncil.data.live_feed import LiveMarketFeed
-from alphacouncil.data.sentiment_cache import get_cached_sentiment, cache_sentiment
 from alphacouncil.persistence import get_daily_cache
-from alphacouncil.schema import TechnicalSignal, SectorIntel
+from alphacouncil.schema import TechnicalSignal, TradeRequest
 from volsense_inference.sector_mapping import get_sector_map
+from app.ui_bootstrap import bootstrap_page, get_council_service
 
 # 1. PAGE CONFIG
-st.set_page_config(page_title="Risk Vault", page_icon="🏦", layout="wide")
-
-# Custom CSS for "Terminal" Vibe
-st.markdown("""
-<style>
-    .metric-card {
-        background-color: #1a1c24;
-        border: 1px solid #333;
-        padding: 15px;
-        border-radius: 8px;
-        text-align: center;
-    }
-    .stDataFrame { border: 1px solid #333; border-radius: 5px; }
-</style>
-""", unsafe_allow_html=True)
+bootstrap_page(page_title="Risk Vault", page_icon="🏦")
+council = get_council_service()
 
 # 2. INITIALIZE SERVICES
 portfolio = PortfolioService()
@@ -250,8 +224,12 @@ if submitted:
         signal_block = cache_data.get("signal", {}) or {}
         context_data = cache_data.get("context", {}) or {}
         
-        # Get real confidence (strength) - fallback to 0.5 to trigger soft stop if no data
-        real_confidence = signal_block.get("strength", 0.5)
+        # Get real confidence (strength) clamped to [0.0, 1.0]
+        raw_strength = signal_block.get("strength", 0.5)
+        try:
+            real_confidence = max(0.0, min(1.0, float(raw_strength)))
+        except (TypeError, ValueError):
+            real_confidence = 0.5
         real_regime = context_data.get("regime", "Unknown")
         real_signal = signal_block.get("position", "NEUTRAL")
         
@@ -282,48 +260,37 @@ if submitted:
         # --- FUNDAMENTALIST SIGNAL (with caching) ---
         fund_signal = None
         
-        # Check cache first
-        cached_intel = get_cached_sentiment(ticker)
-        if cached_intel:
-            fund_signal = cached_intel
-            st.toast(f"📰 Using cached sentiment for {ticker}", icon="⚡")
-        else:
-            # Fetch fresh sentiment from Fundamentalist agent
-            try:
-                with st.spinner(f"📰 Analyzing news sentiment for {ticker}..."):
-                    fund_result = fundamentalist_agent({
-                        "ticker": ticker,
-                        "expanded": False,  # Restricted mode (faster)
-                        "mode": "Ticker Deep Dive"
-                    })
-                    fund_signal = fund_result.get("fundamental_signal")
-                    
-                    # Cache the result
-                    if fund_signal:
-                        cache_sentiment(ticker, fund_signal)
-                        st.toast(f"📰 Sentiment cached for {ticker}", icon="💾")
-            except Exception as e:
-                st.warning(f"⚠️ Fundamentalist agent failed: {e}")
-                # Fallback: allow trade without fundamental check
-                fund_signal = None
-        
-        # Inject explicit message for Regex parsing
-        request_text = f"User manually requests to {action} {qty} shares of {ticker}."
-        
-        agent_state = {
-            "ticker": ticker,
-            "technical_signal": tech_signal,
-            "fundamental_signal": fund_signal,
-            "messages": [HumanMessage(content=request_text)]
-        }
-        
+        # Fetch sentiment via CouncilService (uses TTL SentimentCache internally)
         try:
-            result = risk_manager_agent(agent_state)
+            with st.spinner(f"📰 Analyzing news sentiment for {ticker}..."):
+                fund_signal = council.scan_fundamentals(
+                    ticker,
+                    mode="Ticker Deep Dive",
+                    expanded=False,
+                    use_cache=True,
+                )
+        except Exception as e:
+            st.warning(f"⚠️ Fundamentalist agent failed: {e}")
+            fund_signal = None
+
+        trade_request = TradeRequest(
+            ticker=ticker,
+            action=action,
+            quantity=qty,
+            manual_override=True,
+        )
+
+        try:
+            assessment = council.evaluate_trade(
+                trade_request,
+                technical_signal=tech_signal,
+                fundamental_signal=fund_signal,
+            )
             st.session_state["pending_trade"] = {
                 "ticker": ticker,
                 "action": action,
                 "requested_qty": qty,
-                "assessment": result["risk_assessment"]
+                "assessment": assessment,
             }
         except Exception as e:
             st.error(f"Agent Error: {e}")
@@ -337,8 +304,8 @@ with c2:
         
         st.caption("Compliance Review")
         
-        if assessment.verdict == "APPROVED":
-            st.success(_escape_currency(f"✅ **APPROVED**: {assessment.reason}"))
+        if assessment.verdict in ("APPROVED", "MODIFIED"):
+            st.success(_escape_currency(f"✅ **{assessment.verdict}**: {assessment.reason}"))
             
             # Fetch Live Price for display
             from alphacouncil.tools.execution_tools import get_current_price
@@ -359,11 +326,22 @@ with c2:
             st.write("") # Spacer
             
             col_confirm, col_cancel = st.columns(2)
-            if col_confirm.button("🚀 EXECUTE", type="primary"): # Replaced use_container_width which isn't valid for button in some versions, keeping simple
-                msg = portfolio.execute_trade(trade["ticker"], trade["action"], qty_to_execute, exec_price)
-                st.toast(msg, icon="✅")
-                st.session_state["pending_trade"] = None
-                st.rerun()
+            if col_confirm.button("🚀 EXECUTE", type="primary"):
+                fill = council.execute_trade(
+                    TradeRequest(
+                        ticker=trade["ticker"],
+                        action=trade["action"],
+                        quantity=qty_to_execute,
+                        manual_override=True,
+                    ),
+                    price=exec_price if exec_price > 0 else None,
+                )
+                if fill.status == "FILLED":
+                    st.toast(fill.message, icon="✅")
+                    st.session_state["pending_trade"] = None
+                    st.rerun()
+                else:
+                    st.error(_escape_currency(fill.message))
                 
             if col_cancel.button("CANCEL"):
                 st.session_state["pending_trade"] = None
@@ -385,10 +363,21 @@ with c2:
                     price_str = get_current_price.invoke(trade["ticker"])
                     exec_price = float(price_str) if "Unavailable" not in price_str else 0.0
                     qty_to_execute = approved_qty or trade["requested_qty"]
-                    msg = portfolio.execute_trade(trade["ticker"], trade["action"], qty_to_execute, exec_price)
-                    st.toast(f"Override Successful: {msg}", icon="⚠️")
-                    st.session_state["pending_trade"] = None
-                    st.rerun()
+                    fill = council.execute_trade(
+                        TradeRequest(
+                            ticker=trade["ticker"],
+                            action=trade["action"],
+                            quantity=qty_to_execute,
+                            manual_override=True,
+                        ),
+                        price=exec_price if exec_price > 0 else None,
+                    )
+                    if fill.status == "FILLED":
+                        st.toast(f"Override Successful: {fill.message}", icon="⚠️")
+                        st.session_state["pending_trade"] = None
+                        st.rerun()
+                    else:
+                        st.error(_escape_currency(fill.message))
             else:
                 # Generic Rejection
                 st.error(_escape_currency(f"❌ **BLOCKED**: {reason}"))
