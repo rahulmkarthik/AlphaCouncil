@@ -42,7 +42,7 @@ dev = [
 ]
 
 [tool.uv.sources]
-volsense = { path = "modules/VolSense", editable = true }
+volsense = { git = "https://github.com/rahulmkarthik/VolSense.git", branch = "main" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["alphacouncil"]
@@ -50,7 +50,6 @@ packages = ["alphacouncil"]
 [tool.ruff]
 target-version = "py311"
 line-length = 100
-exclude = ["modules/VolSense"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]

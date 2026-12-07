@@ -77,7 +77,7 @@ class AppSettings(BaseSettings):
     def resolved_volsense_checkpoints_dir(self) -> Path:
         if self.volsense_checkpoints_dir is not None:
             return self.volsense_checkpoints_dir
-        return self.project_root / "modules" / "VolSense" / "models"
+        return self.project_root / "models" / "volsense"
 
     @property
     def portfolio_path(self) -> Path:

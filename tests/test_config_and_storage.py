@@ -27,7 +27,7 @@ class TestAppSettings:
         assert settings.resolved_logs_dir == settings.project_root / "logs"
         assert (
             settings.resolved_volsense_checkpoints_dir
-            == settings.project_root / "modules" / "VolSense" / "models"
+            == settings.project_root / "models" / "volsense"
         )
 
     def test_env_prefix_overrides(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

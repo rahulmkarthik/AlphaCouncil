@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AlphaCouncil Milestone 6 Handoff — VolSense Git Source &amp; Checkpoint Decoupling</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #181b23;
+      --border: #2a2f3d;
+      --text: #e6e9f0;
+      --muted: #9aa4b2;
+      --accent: #4da6ff;
+      --green: #3fb950;
+      --code-bg: #11141c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2rem;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container { max-width: 960px; margin: 0 auto; }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1.25rem;
+      margin-bottom: 1.75rem;
+    }
+    h1 { margin: 0 0 0.4rem 0; font-size: 1.75rem; }
+    .meta { color: var(--muted); font-size: 0.92rem; display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: rgba(63, 185, 80, 0.15);
+      color: var(--green);
+      border: 1px solid rgba(63, 185, 80, 0.4);
+    }
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+    h2 { margin-top: 0; font-size: 1.2rem; color: var(--accent); }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: var(--code-bg);
+      padding: 0.15rem 0.4rem;
+      border-radius: 4px;
+      font-size: 0.88rem;
+    }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.9rem 1rem;
+      overflow-x: auto;
+      font-size: 0.86rem;
+    }
+    pre code { background: none; padding: 0; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+      margin-top: 0.5rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.55rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    ul { padding-left: 1.25rem; }
+    li { margin-bottom: 0.35rem; }
+    .pass { color: var(--green); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>AlphaCouncil Milestone 6 Handoff — VolSense Upgrade</h1>
+      <div class="meta">
+        <span><strong>Branch:</strong> <code>refactor/m6-volsense-upgrade</code></span>
+        <span><strong>VolSense Locked SHA:</strong> <code>d0d2e95</code> (<code>rahulmkarthik/VolSense@main</code>)</span>
+        <span class="badge">66 / 66 Tests Passing &bull; 0 High Bugs &bull; Ruff Clean</span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Plain-English Summary</h2>
+      <p>
+        AlphaCouncil no longer vendors a stale copy of <code>VolSense</code> source code inside
+        <code>modules/VolSense/</code>. Instead, it consumes the refactored sister
+        <code>VolSense</code> library directly from GitHub via <code>uv</code>, keeping both
+        repositories continuously aligned with zero code drift:
+      </p>
+      <ul>
+        <li><strong>Continuous <code>uv</code> Git Dependency:</strong> Switched
+          <code>[tool.uv.sources]</code> in <code>pyproject.toml</code> to
+          <code>volsense = { git = "https://github.com/rahulmkarthik/VolSense.git", branch = "main" }</code>,
+          locked in <code>uv.lock</code> to exact commit <code>d0d2e9503e41dcc03ff7d3770876cf1fe7aa274e</code>.
+          This also pruned unused heavy ML dependencies (<code>torchvision</code> and <code>torchaudio</code>).</li>
+        <li><strong>Decoupled Model Checkpoints:</strong> Moved production checkpoints cleanly via
+          <code>git mv</code> from <code>modules/VolSense/models/</code> to
+          <code>models/volsense/</code>, updated <code>AppSettings.resolved_volsense_checkpoints_dir</code>
+          in <code>alphacouncil/config.py</code>, and fixed <code>.gitignore</code>
+          (<code>models/*</code> + <code>!models/volsense/**</code>) so future checkpoints are tracked properly.</li>
+        <li><strong>Offline Contract Tests:</strong> Added <code>tests/test_volsense_contract.py</code>
+          verifying installed-package resolution, checkpoint presence, offline <code>Forecast</code>
+          PyTorch checkpoint loading, <code>SignalEngine</code> column contracts, and end-to-end
+          <code>VolSenseService.hydrate_market()</code> serialization.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>2. Verification &amp; Review Evidence</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Gate</th>
+            <th>Command / Scope</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Dependency Sync</td>
+            <td><code>uv sync --dev</code></td>
+            <td class="pass">PASS — Installed <code>volsense==1.0.2</code> @ <code>d0d2e95</code>; removed <code>torchvision</code> &amp; <code>torchaudio</code></td>
+          </tr>
+          <tr>
+            <td>Full Offline Test Suite</td>
+            <td><code>uv run --offline pytest -v</code></td>
+            <td class="pass">PASS — 66 passed in 7.30s (including 5 new VolSense contract tests)</td>
+          </tr>
+          <tr>
+            <td>Linter</td>
+            <td><code>uv run --offline ruff check tests/ alphacouncil/config.py</code></td>
+            <td class="pass">PASS — 0 errors</td>
+          </tr>
+          <tr>
+            <td>Fresh-Context Adversarial Reviews</td>
+            <td>2 fresh-context passes on <code>refactor/m6-volsense-upgrade</code></td>
+            <td class="pass">PASS — Caught &amp; fixed <code>.gitignore</code> parent-dir ignore bug (<code>models/</code> &rarr; <code>models/*</code>); final pass confirmed <strong>0 High-priority bugs</strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>3. Concept Reference Guide</h2>
+      <ul>
+        <li><strong>Keeping VolSense Continuous:</strong> Whenever new commits merge to <code>VolSense@main</code>, bump <code>AlphaCouncil</code> in one step with <code>uv lock --upgrade-package volsense &amp;&amp; uv sync --dev</code>.</li>
+        <li><strong>Git <code>.gitignore</code> Parent-Directory Rule:</strong> Git cannot re-include files inside an ignored parent directory (<code>models/</code>). Ignoring children with <code>models/*</code> allows negation rules like <code>!models/volsense/**</code> to work for new files.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>4. Manual Test Command</h2>
+      <pre><code>uv sync --dev &amp;&amp; uv run --offline pytest -v &amp;&amp; uv run --offline ruff check tests/ alphacouncil/config.py</code></pre>
+    </section>
+  </div>
+</body>
+</html>
