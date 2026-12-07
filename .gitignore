@@ -55,12 +55,12 @@ secrets.json
 *.pt
 *.pth
 *.onnx
-models/
+models/*
 # Keep gitkeep if you want the folder structure
 !models/.gitkeep
 # Allow VolSense production models
-!modules/VolSense/models/
-!modules/VolSense/models/**
+!models/volsense/
+!models/volsense/**
 
 # --- IDE Settings (VS Code, JetBrains) ---
 .vscode/
