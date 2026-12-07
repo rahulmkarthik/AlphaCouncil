@@ -245,10 +245,11 @@ def attach_macro_features(df: pd.DataFrame) -> pd.DataFrame:
     macros = fetch_macro_series(start, end)
     
     # 3. Merge (Left join on date)
-    # Ensure df date is also tz-naive
-    df['date'] = pd.to_datetime(df['date']).dt.tz_localize(None)
-    
-    merged = df.merge(macros, left_on='date', right_index=True, how='left')
+    # Normalize both sides to tz-naive datetime64[ns] to avoid ms/us/ns MergeError.
+    df["date"] = pd.to_datetime(df["date"]).dt.tz_localize(None).astype("datetime64[ns]")
+    macros.index = pd.to_datetime(macros.index).tz_localize(None).astype("datetime64[ns]")
+
+    merged = df.merge(macros, left_on="date", right_index=True, how="left")
     
     # 4. Fill gaps (Macro data often has different holidays than equities)
     macro_cols = [c for c in merged.columns if c.startswith("macro_")]
@@ -263,17 +264,19 @@ def add_earnings_heat(df: pd.DataFrame, earnings_df: pd.DataFrame) -> pd.DataFra
     """
     df = df.copy()
     
-    # Ensure main DF is timezone-naive before merge
-    if pd.api.types.is_datetime64tz_dtype(df["date"]):
-        df["date"] = df["date"].dt.tz_localize(None)
+    # Ensure main DF is timezone-naive datetime64[ns] before merge
+    df["date"] = pd.to_datetime(df["date"]).dt.tz_localize(None).astype("datetime64[ns]")
 
     if earnings_df is None or earnings_df.empty:
         df["event_earnings_heat"] = 0.0
         return df
 
-    # 1. Prepare Earnings Data
-    # 🚀 FIX: Sort by DATE specifically for merge_asof requirements
-    earnings_df = earnings_df[["ticker", "date"]].sort_values("date").drop_duplicates()
+    # 1. Prepare Earnings Data (normalize to matching datetime64[ns] resolution)
+    earnings_df = earnings_df[["ticker", "date"]].copy()
+    earnings_df["date"] = (
+        pd.to_datetime(earnings_df["date"]).dt.tz_localize(None).astype("datetime64[ns]")
+    )
+    earnings_df = earnings_df.sort_values("date").drop_duplicates()
     earnings_df["next_earnings_date"] = earnings_df["date"]
     
     # 2. Prepare Left DataFrame

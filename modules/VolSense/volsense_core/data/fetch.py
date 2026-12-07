@@ -293,29 +293,29 @@ def fetch_macro_series(start_date="2000-01-01", end_date=None):
 
     # --- 🚀 Feature Engineering (Vectorized) ---
     if not macro_data.empty:
-        # 1. Existing Legacy Features
-        if "raw_Oil" in macro_data: macro_data["macro_Oil"] = macro_data["raw_Oil"].pct_change()
-        if "raw_BTC" in macro_data: macro_data["macro_BTC"] = macro_data["raw_BTC"].pct_change()
-        if "raw_VIX" in macro_data: macro_data["macro_VIX"] = macro_data["raw_VIX"] # VIX is already a level
-        if "raw_Rates10Y" in macro_data: macro_data["macro_Rates"] = macro_data["raw_Rates10Y"] # Legacy support
+        # 1. Existing Legacy Features (ffill before pct_change for pandas 3.x weekend/holiday alignment)
+        if "raw_Oil" in macro_data: macro_data["macro_Oil"] = macro_data["raw_Oil"].ffill().pct_change()
+        if "raw_BTC" in macro_data: macro_data["macro_BTC"] = macro_data["raw_BTC"].ffill().pct_change()
+        if "raw_VIX" in macro_data: macro_data["macro_VIX"] = macro_data["raw_VIX"].ffill() # VIX is already a level
+        if "raw_Rates10Y" in macro_data: macro_data["macro_Rates"] = macro_data["raw_Rates10Y"].ffill() # Legacy support
         
         # 2. 🚀 NEW: Yield Curve (10Y - 2Y)
         if "raw_Rates10Y" in macro_data and "raw_Rates2Y" in macro_data:
             # Yields are in percent (e.g. 4.5), simple difference works
-            macro_data["macro_Curve"] = macro_data["raw_Rates10Y"] - macro_data["raw_Rates2Y"]
+            macro_data["macro_Curve"] = macro_data["raw_Rates10Y"].ffill() - macro_data["raw_Rates2Y"].ffill()
             
         # 3. 🚀 NEW: Credit Spread (Log Return Divergence)
         if "raw_CreditHY" in macro_data and "raw_CreditGov" in macro_data:
             # We want the relative performance. If HYG drops faster than IEF, spread widens (stress).
             # Using returns difference: Ret(HYG) - Ret(IEF)
             # Negative value = Credit Stress.
-            hy_ret = macro_data["raw_CreditHY"].pct_change()
-            gov_ret = macro_data["raw_CreditGov"].pct_change()
+            hy_ret = macro_data["raw_CreditHY"].ffill().pct_change()
+            gov_ret = macro_data["raw_CreditGov"].ffill().pct_change()
             macro_data["macro_CreditSpread"] = hy_ret - gov_ret
             
         # 4. 🚀 NEW: USD Strength
         if "raw_USD" in macro_data: 
-            macro_data["macro_USD"] = macro_data["raw_USD"].pct_change()
+            macro_data["macro_USD"] = macro_data["raw_USD"].ffill().pct_change()
 
     # Drop the intermediate "raw_" columns to keep it clean
     cols_to_keep = [c for c in macro_data.columns if c.startswith("macro_")]
@@ -376,6 +376,9 @@ def build_dataset(
         df.columns = df.columns.str.lower()
         df = df.copy()
         price_col = "adj_close" if "adj_close" in df.columns else "close"
+        # Drop non-trading days (e.g. weekend NaNs introduced by 24/7 crypto tickers in batch download)
+        # before computing returns so pandas 3.x pct_change() does not poison rolling volatility windows.
+        df = df.dropna(subset=[price_col]).copy()
         df["return"] = df[price_col].pct_change()
         df["realized_vol"] = df["return"].rolling(window).std() * np.sqrt(252)
         temp = df[["date", "return", "realized_vol"]].dropna().copy()
