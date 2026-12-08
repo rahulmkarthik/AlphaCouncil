@@ -5,11 +5,11 @@ import matplotlib.pyplot as plt
 
 # --- Internal Imports ---
 from alphacouncil.tools.vol_tools import VolSenseService
-from volsense_inference.sector_mapping import get_sector_map
+from alphacouncil.universe import get_active_universe
 from app.ui_bootstrap import bootstrap_page, get_council_service
 
-# Load the allowed universe keys for validation
-VALID_UNIVERSE = set(get_sector_map("v507").keys())
+# Load the active model universe keys for validation
+VALID_UNIVERSE = set(get_active_universe())
 
 # 1. PAGE CONFIG
 bootstrap_page(
@@ -140,7 +140,7 @@ with st.sidebar:
     
     if st.button("📡 Analyze Ticker", type="primary"):
         if ticker_input not in VALID_UNIVERSE:
-            st.error(f"⛔ {ticker_input} is not in the v507 Universe.")
+            st.error(f"⛔ {ticker_input} is not in the active VolSense universe.")
         else:
             with st.spinner(f"Running Deep Dive on {ticker_input}..."):
                 try:

@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AlphaCouncil Handoff — VolNetX v2.1 Engine Upgrade</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #181b23;
+      --border: #2a2f3d;
+      --text: #e6e9f0;
+      --muted: #9aa4b2;
+      --accent: #4da6ff;
+      --green: #3fb950;
+      --code-bg: #11141c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2rem;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container { max-width: 960px; margin: 0 auto; }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1.25rem;
+      margin-bottom: 1.75rem;
+    }
+    h1 { margin: 0 0 0.4rem 0; font-size: 1.75rem; }
+    .meta { color: var(--muted); font-size: 0.92rem; display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.65rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: rgba(63, 185, 80, 0.15);
+      color: var(--green);
+      border: 1px solid rgba(63, 185, 80, 0.4);
+    }
+    section {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+    h2 { margin-top: 0; font-size: 1.2rem; color: var(--accent); }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background: var(--code-bg);
+      padding: 0.15rem 0.4rem;
+      border-radius: 4px;
+      font-size: 0.88rem;
+    }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.9rem 1rem;
+      overflow-x: auto;
+      font-size: 0.86rem;
+    }
+    pre code { background: none; padding: 0; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+      margin-top: 0.5rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.55rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    ul { padding-left: 1.25rem; }
+    li { margin-bottom: 0.35rem; }
+    .pass { color: var(--green); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>AlphaCouncil — VolNetX v2.1 Volatility Engine Upgrade</h1>
+      <div class="meta">
+        <span><strong>Branch:</strong> <code>feat/upgrade-volsense-volnetx-v2-1</code></span>
+        <span><strong>VolSense Locked SHA:</strong> <code>aac87d1e</code> (PR #29)</span>
+        <span class="badge">72 / 72 Tests Passing &bull; 0 High Bugs &bull; Ruff Clean</span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Plain-English Summary</h2>
+      <p>
+        AlphaCouncil's volatility engine has been upgraded to <strong>VolNetX v2.1</strong>
+        (VolSense <code>main</code> @ <code>aac87d1e</code>), bringing -14.1% Mean RMSE / -24.6%
+        Mean QLIKE out-of-sample improvements, 85% smaller portable checkpoints, and zero live
+        earnings API calls:
+      </p>
+      <ul>
+        <li><strong>Runtime &amp; Portable Checkpoints Synced Together:</strong> Upgraded
+          <code>volsense</code> in <code>uv.lock</code> from <code>d0d2e950</code> to
+          <code>aac87d1e</code> so <code>predict_single()</code> reconstructs
+          <code>target_mode="residual_log"</code> (<code>exp(log(rv_t + 1e-6) + Δ_hat_h)</code>).
+          Synced portable <code>models/volsense/volnetx.{pth,meta.json}</code> (2.66 MiB total)
+          and removed retired <code>volnetx.full.pkl</code> &amp; <code>volnetx_bundle.pkl</code>
+          (15.5 MiB saved).</li>
+        <li><strong>22 Earnings-Free Features &amp; 240d Lookback:</strong> Wired
+          <code>volsense_lookback_days=240</code> in <code>AppSettings</code> and
+          <code>VolSenseService</code>; <code>Forecast</code> auto-infers
+          <code>include_earnings=False</code> from the 22-feature metadata.</li>
+        <li><strong>490-Ticker Strict Universe Handling:</strong> <code>VolSenseService</code> and
+          <code>get_active_universe()</code> read the active 490 tickers directly from
+          <code>volnetx.meta.json</code> (excluding <code>GEHC</code> and 16 delisted symbols).
+          Out-of-universe tickers (<code>GEHC</code>, <code>ZZZZ</code>) return clean error
+          payloads without crashing or triggering wasted hydrations.</li>
+        <li><strong>Checkpoint-Fingerprinted Daily Cache:</strong> <code>DailyCacheManager</code>
+          now names cache files <code>vol_cache_&lt;model&gt;_&lt;8hex-sha256&gt;_&lt;date&gt;.json</code>
+          and isolates custom <code>checkpoints_dir</code> / <code>model_version</code> instances,
+          guaranteeing automatic cache invalidation whenever model weights change.</li>
+        <li><strong><code>VOLSENSE_MODELS_DIR</code> Support:</strong> Added
+          <code>VOLSENSE_MODELS_DIR</code> alias and <code>populate_by_name=True</code> to
+          <code>AppSettings</code>.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>2. Verification &amp; Live Forecast Evidence</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Gate</th>
+            <th>Command / Check</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Offline Unit &amp; Contract Suite</td>
+            <td><code>uv run --offline pytest -v</code></td>
+            <td class="pass">PASS — 72 passed in 1.16s (11 VolNetX v2.1 contract tests)</td>
+          </tr>
+          <tr>
+            <td>Linter</td>
+            <td><code>uv run --offline ruff check ...</code></td>
+            <td class="pass">PASS — 0 errors</td>
+          </tr>
+          <tr>
+            <td>Fresh-Context Adversarial Reviews</td>
+            <td>2 fresh passes on branch</td>
+            <td class="pass">PASS — Fixed custom-checkpoint cache isolation &amp; memoization, midnight rollover check, and <code>populate_by_name=True</code>; final pass confirmed <strong>0 High-priority bugs</strong></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>Live VolNetX v2.1 Smoke Forecast Output</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>Ticker</th>
+            <th>Realized Vol (15d)</th>
+            <th>1d Forecast</th>
+            <th>5d Forecast</th>
+            <th>10d Forecast</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><code>AAPL</code></td><td>0.1728</td><td>0.1812</td><td>0.1910</td><td>0.2079</td></tr>
+          <tr><td><code>SPY</code></td><td>0.3002</td><td>0.3006</td><td>0.2155</td><td>0.1567</td></tr>
+          <tr><td><code>TLT</code></td><td>0.1317</td><td>0.1350</td><td>0.1368</td><td>0.1190</td></tr>
+          <tr><td><code>GEHC</code>, <code>ZZZZ</code></td><td colspan="4" class="pass">Cleanly skipped in <code>predict_batch</code> &amp; returned <code>{"error": ...}</code> in <code>VolSenseService</code> (0 crashes)</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>3. Concept Reference Guide</h2>
+      <ul>
+        <li><strong>Residual Log-Volatility Target (<code>target_mode="residual_log"</code>):</strong> Instead of predicting raw volatility levels directly, VolNetX v2.1 predicts log-volatility changes <code>Δ_h = log(rv_{t+h}) - log(rv_t)</code> and reconstructs positive volatility via <code>exp(log(rv_t + 1e-6) + Δ_hat_h)</code>, dramatically reducing level bias and improving QLIKE calibration.</li>
+        <li><strong>Content-Addressed Cache Fingerprinting:</strong> Hashing the <code>.pth</code> checkpoint bytes into the daily cache filename guarantees a newly promoted model can never serve stale same-day predictions from an older checkpoint.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>4. Manual Test Command</h2>
+      <pre><code>uv sync --dev &amp;&amp; uv run --offline pytest -v &amp;&amp; uv run --offline ruff check alphacouncil/config.py alphacouncil/persistence.py alphacouncil/tools/vol_tools.py app/pages/4_⚔️_War_Room.py tests/</code></pre>
+    </section>
+  </div>
+</body>
+</html>

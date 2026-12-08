@@ -20,13 +20,20 @@ class AppSettings(BaseSettings):
         env_file_encoding="utf-8",
         env_prefix="ALPHACOUNCIL_",
         extra="ignore",
+        populate_by_name=True,
     )
 
     # --- Paths ---
     project_root: Path = Field(default=_DEFAULT_PROJECT_ROOT)
     data_dir: Optional[Path] = Field(default=None)
     logs_dir: Optional[Path] = Field(default=None)
-    volsense_checkpoints_dir: Optional[Path] = Field(default=None)
+    volsense_checkpoints_dir: Optional[Path] = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "ALPHACOUNCIL_VOLSENSE_CHECKPOINTS_DIR",
+            "VOLSENSE_MODELS_DIR",
+        ),
+    )
     portfolio_filename: str = Field(default="paper_portfolio.json")
     market_cache_filename: str = Field(default="market_cache.csv")
     sentiment_cache_filename: Optional[str] = Field(default=None)
@@ -50,6 +57,7 @@ class AppSettings(BaseSettings):
     volsense_model_version: str = Field(default="volnetx")
     volsense_universe_version: str = Field(default="v507")
     volsense_history_start: str = Field(default="2015-01-01")
+    volsense_lookback_days: int = Field(default=240, ge=65)
 
     # --- Credentials (accepts both ALPHACOUNCIL_* and standard unprefixed env vars) ---
     google_api_key: Optional[SecretStr] = Field(

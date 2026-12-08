@@ -36,3 +36,25 @@ V507_UNIVERSE = [
     "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY", "XOM", "XOP", "XYL", "YCS", "YUM", "ZBH", "ZION", "ZM", 
     "ZROZ", "ZS"
 ]
+
+
+def get_active_universe() -> list[str]:
+    """Return the active VolSense model ticker universe from `<model>.meta.json`."""
+    import json
+
+    from alphacouncil.config import get_settings
+
+    settings = get_settings()
+    meta_path = (
+        settings.resolved_volsense_checkpoints_dir / f"{settings.volsense_model_version}.meta.json"
+    )
+    if meta_path.is_file():
+        try:
+            with open(meta_path, "r", encoding="utf-8") as handle:
+                meta = json.load(handle)
+            ticker_to_id = meta.get("ticker_to_id")
+            if isinstance(ticker_to_id, dict) and ticker_to_id:
+                return sorted(str(t).upper() for t in ticker_to_id.keys())
+        except Exception:
+            pass
+    return list(V507_UNIVERSE)
