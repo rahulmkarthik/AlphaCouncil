@@ -1,7 +1,8 @@
-"""Daily volatility cache manager with lazy initialization and atomic disk writes."""
+"""Daily volatility cache manager with checkpoint fingerprinting and atomic disk writes."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -15,6 +16,20 @@ from alphacouncil.config import get_settings
 logger = logging.getLogger(__name__)
 
 
+def compute_checkpoint_fingerprint(checkpoint_path: Optional[Union[Path, str]]) -> str:
+    """Return an 8-char SHA-256 fingerprint of a model checkpoint, or 'default' if absent."""
+    if checkpoint_path is None:
+        return "default"
+    path = Path(checkpoint_path)
+    if not path.is_file():
+        return "default"
+    hasher = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()[:8]
+
+
 def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
     """Write JSON atomically using a temporary file in the same directory."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -22,6 +37,8 @@ def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp_name, path)
     except Exception:
         if os.path.exists(tmp_name):
@@ -30,16 +47,33 @@ def _atomic_write_json(path: Path, payload: Dict[str, Any]) -> None:
 
 
 class DailyCacheManager:
-    """Stores one volatility snapshot JSON per calendar day."""
+    """Stores one volatility snapshot JSON per calendar day + model checkpoint fingerprint."""
 
-    def __init__(self, log_dir: Optional[Union[Path, str]] = None) -> None:
-        self.log_dir = Path(log_dir) if log_dir is not None else get_settings().resolved_logs_dir
+    def __init__(
+        self,
+        log_dir: Optional[Union[Path, str]] = None,
+        *,
+        model_version: Optional[str] = None,
+        checkpoint_fingerprint: Optional[str] = None,
+    ) -> None:
+        settings = get_settings()
+        self.log_dir = Path(log_dir) if log_dir is not None else settings.resolved_logs_dir
+        self.model_version = model_version or settings.volsense_model_version
+        if checkpoint_fingerprint is not None:
+            self.checkpoint_fingerprint = checkpoint_fingerprint
+        else:
+            ckpt_file = settings.resolved_volsense_checkpoints_dir / f"{self.model_version}.pth"
+            self.checkpoint_fingerprint = compute_checkpoint_fingerprint(ckpt_file)
+
         self._init_date = date.today().isoformat()
-        self.filename = f"vol_cache_{self._init_date}.json"
+        self.filename = self._build_filename(self._init_date)
         self.file_path = str(self.log_dir / self.filename)
 
         self._ensure_file_exists()
         self._cache = self._load_cache()
+
+    def _build_filename(self, iso_date: str) -> str:
+        return f"vol_cache_{self.model_version}_{self.checkpoint_fingerprint}_{iso_date}.json"
 
     def _check_date_change(self) -> bool:
         """Refresh file pointer if the calendar date rolled over."""
@@ -51,7 +85,7 @@ class DailyCacheManager:
                 current_date,
             )
             self._init_date = current_date
-            self.filename = f"vol_cache_{self._init_date}.json"
+            self.filename = self._build_filename(self._init_date)
             self.file_path = str(self.log_dir / self.filename)
             self._ensure_file_exists()
             self._cache = self._load_cache()
@@ -109,11 +143,20 @@ class DailyCacheManager:
 _daily_cache: Optional[DailyCacheManager] = None
 
 
-def get_daily_cache(log_dir: Optional[Union[Path, str]] = None) -> DailyCacheManager:
-    """Return a lazily initialized DailyCacheManager (or a dedicated one if log_dir is given)."""
+def get_daily_cache(
+    log_dir: Optional[Union[Path, str]] = None,
+    *,
+    model_version: Optional[str] = None,
+    checkpoint_fingerprint: Optional[str] = None,
+) -> DailyCacheManager:
+    """Return a lazily initialized DailyCacheManager (or a dedicated one if overrides are given)."""
     global _daily_cache
-    if log_dir is not None:
-        return DailyCacheManager(log_dir=log_dir)
+    if log_dir is not None or model_version is not None or checkpoint_fingerprint is not None:
+        return DailyCacheManager(
+            log_dir=log_dir,
+            model_version=model_version,
+            checkpoint_fingerprint=checkpoint_fingerprint,
+        )
     if _daily_cache is None:
         _daily_cache = DailyCacheManager()
     return _daily_cache

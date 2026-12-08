@@ -5,7 +5,7 @@ from __future__ import annotations
 import streamlit as st
 
 from alphacouncil.schema import CouncilRunResult
-from alphacouncil.universe import V507_UNIVERSE
+from alphacouncil.universe import get_active_universe
 from app.ui_bootstrap import bootstrap_page, get_council_service
 
 bootstrap_page(page_title="The War Room", page_icon="⚔️")
@@ -22,7 +22,7 @@ with st.sidebar:
     convene = st.button("🏛️ Convene Council", type="primary")
 
 if convene:
-    if ticker not in V507_UNIVERSE:
+    if ticker not in set(get_active_universe()):
         st.error(f"⛔ {ticker} is not in the active VolSense universe.")
     else:
         with st.spinner(f"Convening Investment Committee for {ticker}..."):

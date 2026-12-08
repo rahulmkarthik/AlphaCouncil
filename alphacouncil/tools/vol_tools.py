@@ -15,10 +15,30 @@ from volsense_inference.sector_mapping import get_sector_map, get_ticker_type_ma
 from volsense_inference.signal_engine import SignalEngine
 
 from alphacouncil.config import get_settings
-from alphacouncil.persistence import DailyCacheManager, get_daily_cache
+from alphacouncil.persistence import (
+    DailyCacheManager,
+    compute_checkpoint_fingerprint,
+    get_daily_cache,
+)
 from alphacouncil.utils.langchain_stub import tool
 
 logger = logging.getLogger(__name__)
+
+
+def _load_checkpoint_tickers(checkpoints_dir: Path, model_version: str) -> Optional[set[str]]:
+    """Read active ticker_to_id keys from `<model_version>.meta.json` if present."""
+    meta_path = checkpoints_dir / f"{model_version}.meta.json"
+    if not meta_path.is_file():
+        return None
+    try:
+        with open(meta_path, "r", encoding="utf-8") as handle:
+            meta = json.load(handle)
+        ticker_to_id = meta.get("ticker_to_id")
+        if isinstance(ticker_to_id, dict) and ticker_to_id:
+            return {str(t).upper() for t in ticker_to_id.keys()}
+    except Exception as exc:
+        logger.warning("Failed to read ticker_to_id from %s: %s", meta_path, exc)
+    return None
 
 
 class VolSenseService:
@@ -43,33 +63,63 @@ class VolSenseService:
         universe_version: Optional[str] = None,
         checkpoints_dir: Optional[Union[Path, str]] = None,
         cache: Optional[DailyCacheManager] = None,
+        lookback_days: Optional[int] = None,
     ) -> None:
         settings = get_settings()
         self.model_version = model_version or settings.volsense_model_version
         self.universe_version = universe_version or settings.volsense_universe_version
         self.history_start = settings.volsense_history_start
-        self.universe_map = get_sector_map(self.universe_version)
-        self.checkpoints_dir = str(
+        self.lookback_days = (
+            lookback_days if lookback_days is not None else settings.volsense_lookback_days
+        )
+        ckpt_path = (
             Path(checkpoints_dir)
             if checkpoints_dir is not None
             else settings.resolved_volsense_checkpoints_dir
         )
+        self.checkpoints_dir = str(ckpt_path)
+        self.checkpoint_fingerprint = compute_checkpoint_fingerprint(
+            ckpt_path / f"{self.model_version}.pth"
+        )
+
+        sector_map = get_sector_map(self.universe_version)
+        active_tickers = _load_checkpoint_tickers(ckpt_path, self.model_version)
+        if active_tickers is not None:
+            self.universe_map = {
+                ticker: sector_map.get(ticker, "Unknown") for ticker in sorted(active_tickers)
+            }
+        else:
+            self.universe_map = sector_map
         self._cache = cache
+        self._uses_custom_cache_key = (
+            checkpoints_dir is not None or model_version is not None
+        )
 
     def _get_cache(self) -> DailyCacheManager:
-        return self._cache if self._cache is not None else get_daily_cache()
+        if self._cache is not None:
+            return self._cache
+        if self._uses_custom_cache_key:
+            self._cache = get_daily_cache(
+                model_version=self.model_version,
+                checkpoint_fingerprint=self.checkpoint_fingerprint,
+            )
+            return self._cache
+        return get_daily_cache()
 
     def _ensure_loaded(self) -> None:
         if self._forecast_engine is None:
             logger.info(
-                "Loading VolSense model '%s' from %s",
+                "Loading VolSense model '%s' (fp=%s, lookback=%dd) from %s",
                 self.model_version,
+                self.checkpoint_fingerprint,
+                self.lookback_days,
                 self.checkpoints_dir,
             )
             self._forecast_engine = Forecast(
                 model_version=self.model_version,
                 checkpoints_dir=self.checkpoints_dir,
                 start=self.history_start,
+                lookback_days=self.lookback_days,
             )
 
     def hydrate_market(self) -> None:
@@ -77,6 +127,7 @@ class VolSenseService:
         self._ensure_loaded()
         assert self._forecast_engine is not None
         cache = self._get_cache()
+        cache._check_date_change()
         tickers = list(self.universe_map.keys())
 
         logger.info(
@@ -184,23 +235,29 @@ class VolSenseService:
 
     def get_rich_data(self, ticker: str) -> Dict[str, Any]:
         symbol = ticker.upper()
-        cache = self._get_cache()
+        if symbol not in self.universe_map:
+            return {
+                "error": (
+                    f"Ticker {symbol} is not in the active {self.model_version} universe "
+                    f"({len(self.universe_map)} tickers)."
+                )
+            }
 
+        cache = self._get_cache()
         cached_result = cache.get_valid_entry(symbol)
         if cached_result:
             return cached_result
 
-        if symbol in self.universe_map:
-            logger.info("Cache miss for %s; triggering market hydration.", symbol)
-            self.hydrate_market()
-            cached_result = cache.get_valid_entry(symbol)
-            if cached_result:
-                return cached_result
+        logger.info("Cache miss for %s; triggering market hydration.", symbol)
+        self.hydrate_market()
+        cached_result = cache.get_valid_entry(symbol)
+        if cached_result:
+            return cached_result
 
         return {
             "error": (
-                f"Ticker {symbol} not in {self.universe_version} universe "
-                "or hydration failed."
+                f"Ticker {symbol} hydration produced no valid forecast "
+                f"for {self.model_version}."
             )
         }
 

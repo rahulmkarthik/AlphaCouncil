@@ -2866,7 +2866,7 @@ wheels = [
 [[package]]
 name = "volsense"
 version = "1.0.2"
-source = { git = "https://github.com/rahulmkarthik/VolSense.git?branch=main#d0d2e9503e41dcc03ff7d3770876cf1fe7aa274e" }
+source = { git = "https://github.com/rahulmkarthik/VolSense.git?branch=main#aac87d1e5103cc7d182d47887315143e3be4bfa2" }
 dependencies = [
     { name = "arch" },
     { name = "matplotlib" },
